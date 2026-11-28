@@ -470,3 +470,7 @@ html, body, button, .cell, .card { touch-action: manipulation; }
 .pair-done ul { list-style: none; padding: 0; margin: 0 0 18px; color: var(--muted); line-height: 1.7; }
 .pair-done .big { font-size: 56px; }
 .pair-done h3 { margin: 8px 0; font-size: 22px; }
+
+.tool-btn.hidden { display: none; }
+.pc-pick { flex-direction: column; }
+.pc-pick button { width: 100%; }

@@ -1550,7 +1550,36 @@ async function deleteMixed(list, { confirmFirst = true } = {}) {
   return true;
 }
 
+// Home-screen shortcut to Find copies (shown once a computer is paired).
+function renderCopiesButton() {
+  const btn = $('pcCopiesBtn');
+  btn.classList.toggle('hidden', !computers.length);
+  if (!computers.length) return;
+  $('pcCopiesSub').textContent = computers.length === 1
+    ? `Photos that are on both this phone and ${computers[0].name}`
+    : `Photos that are on both this phone and one of your computers`;
+}
+
+function chooseCopiesComputer() {
+  if (computers.length === 1) { findComputerCopies(computers[0]); return; }
+  $('pcSheet').classList.remove('hidden');
+  const body = $('pcBody');
+  body.textContent = '';
+  const card = document.createElement('div');
+  card.className = 'pc-card';
+  card.innerHTML = '<b>Find copies on which computer?</b><small>The companion app needs to be running on it.</small><div class="pc-actions pc-pick"></div>';
+  const box = card.querySelector('.pc-pick');
+  computers.forEach((c) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'primary'; b.textContent = c.name;
+    b.onclick = () => findComputerCopies(c);
+    box.append(b);
+  });
+  body.append(card);
+}
+
 function renderComputersButton() {
+  renderCopiesButton();
   const c = computers[0];
   $('pcTitle').textContent = computers.length > 1 ? 'Your computers' : c ? c.name : 'Your computer';
   $('pcSub').textContent = computers.length > 1 ? computers.map((x) => x.name).join(', ')
@@ -1630,6 +1659,7 @@ function setupComputers() {
   if (!NATIVE) return;
   renderComputersButton();
   $('pcBtn').onclick = openComputers;
+  $('pcCopiesBtn').onclick = chooseCopiesComputer;
   $('pcClose').onclick = () => $('pcSheet').classList.add('hidden');
   $('pcSheet').addEventListener('click', (e) => { if (e.target.id === 'pcSheet') $('pcSheet').classList.add('hidden'); });
 }
