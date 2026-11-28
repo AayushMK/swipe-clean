@@ -76,6 +76,10 @@ public class PhotoLibraryPlugin extends Plugin {
 
     @Override
     public void load() {
+        // Videos downloaded from computers are only needed while viewing; start fresh each launch.
+        File pc = new File(getContext().getCacheDir(), "pcfiles");
+        File[] old = pc.listFiles();
+        if (old != null) for (File f : old) f.delete();
         deleteLauncher = getActivity().registerForActivityResult(
             new ActivityResultContracts.StartIntentSenderForResult(),
             result -> {
@@ -709,7 +713,44 @@ public class PhotoLibraryPlugin extends Plugin {
         }).start();
     }
 
-    /** HTTPS to a paired computer; only the certificate whose SHA-256 matches `pin` is trusted. */
+    /** SHA-256 of each item's file: equal fingerprints mean byte-for-byte identical files. */
+    private static final Map<String, String> hashCache = new HashMap<>();
+    @PluginMethod
+    public void hashItems(PluginCall call) {
+        JSArray arr = call.getArray("ids");
+        getBridge().execute(() -> {
+            JSObject hashes = new JSObject();
+            JSArray missing = new JSArray();
+            try {
+                List<String> ids = arr.toList();
+                for (int i = 0; i < ids.size(); i++) {
+                    String id = ids.get(i);
+                    String h;
+                    synchronized (hashCache) { h = hashCache.get(id); }
+                    if (h == null) {
+                        try (InputStream in = getContext().getContentResolver().openInputStream(uriFor(id))) {
+                            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+                            byte[] b = new byte[1 << 16]; int r;
+                            while ((r = in.read(b)) > 0) md.update(b, 0, r);
+                            StringBuilder sb = new StringBuilder();
+                            for (byte x : md.digest()) sb.append(String.format("%02x", x));
+                            h = sb.toString();
+                            synchronized (hashCache) { hashCache.put(id, h); }
+                        } catch (Exception e) { h = null; }
+                    }
+                    if (h != null) hashes.put(id, h); else missing.put(id);
+                    JSObject prog = new JSObject(); prog.put("done", i + 1); prog.put("total", ids.size());
+                    notifyListeners("hashProgress", prog);
+                }
+            } catch (Exception e) { call.reject("Could not read files", e); return; }
+            JSObject ret = new JSObject();
+            ret.put("hashes", hashes); ret.put("missing", missing);
+            call.resolve(ret);
+        });
+    }
+
+    /** HTTPS to a paired computer; only the certificate whose SHA-256 matches `pin` is trusted.
+     *  With saveExt the reply (e.g. a video) is written to a file and its path returned. */
     @PluginMethod
     public void computerRequest(PluginCall call) {
         String host = call.getString("host"), path = call.getString("path");
@@ -721,6 +762,7 @@ public class PhotoLibraryPlugin extends Plugin {
         boolean binary = Boolean.TRUE.equals(call.getBoolean("binary", false));
         JSObject body = call.getObject("body", null);
         int timeoutMs = (int) (call.getDouble("timeout", 30.0) * 1000);
+        String saveExt = call.getString("saveExt", null);
         new Thread(() -> {
             final String[] seen = { "" };
             final boolean[] mismatch = { false };
@@ -754,6 +796,20 @@ public class PhotoLibraryPlugin extends Plugin {
                     con.getOutputStream().write(body.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 }
                 int status = con.getResponseCode();
+                if (saveExt != null) {
+                    File dir = new File(getContext().getCacheDir(), "pcfiles"); dir.mkdirs();
+                    File dest = new File(dir, java.util.UUID.randomUUID() + "." + (saveExt.isEmpty() ? "bin" : saveExt));
+                    JSObject ret = new JSObject();
+                    ret.put("status", status);
+                    if (status == 200) {
+                        try (InputStream in = con.getInputStream(); FileOutputStream out = new FileOutputStream(dest)) {
+                            byte[] b = new byte[1 << 16]; int r; while ((r = in.read(b)) > 0) out.write(b, 0, r);
+                        }
+                        ret.put("path", android.net.Uri.fromFile(dest).toString());
+                    }
+                    call.resolve(ret);
+                    return;
+                }
                 InputStream in = status >= 400 ? con.getErrorStream() : con.getInputStream();
                 java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
                 if (in != null) { byte[] b = new byte[65536]; int r; while ((r = in.read(b)) > 0) buf.write(b, 0, r); in.close(); }

@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 APP="build/Swipe Clean Companion.app"
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 swiftc -O -target arm64-apple-macos13 main.swift -o "$APP/Contents/MacOS/SwipeCleanCompanion" \
-  -framework AppKit -framework Photos -framework Network -framework CryptoKit
+  -framework AppKit -framework Photos -framework Network -framework CryptoKit -framework AVFoundation
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

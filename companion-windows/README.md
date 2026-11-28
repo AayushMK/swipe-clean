@@ -49,6 +49,8 @@ After that, **Browse photos** shows the PC's photos, and **Find copies** lists p
 - HTTPS on port 8787 with a self-signed certificate made on first run. The phone remembers the certificate's SHA-256 fingerprint when it pairs and refuses any other certificate later.
 - Announced on the local network over Bonjour/mDNS as `_swipeclean._tcp`, with the fingerprint in the TXT record.
 - Photos come from the chosen folders, scanned recursively. Capture dates and picture sizes come from EXIF (exifr) and are cached. Thumbnails are made with sharp.
+- **Find identical copies** asks for SHA-256 fingerprints (`POST /hash`) of files whose size also exists on the other device; equal fingerprints mean byte-for-byte identical files. Fingerprints are cached with each file's size and modified time. Files under an `iCloud Photos` folder are marked as synced and left out, since deleting one deletes it from iCloud too.
+- `GET /file?id=` streams the original file, so the phone can play this PC's videos.
 - Deleting uses Windows' own Recycle Bin (`Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile` with `SendToRecycleBin`), so files can be restored.
 - Settings, the certificate, paired phones (only a hash of each token is stored) and `companion.log` are in `%APPDATA%\SwipeCleanCompanion`.
 

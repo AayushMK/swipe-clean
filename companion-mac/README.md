@@ -16,4 +16,5 @@ of phone photos, and move Mac copies to the Trash.
 
 API (all JSON, `Authorization: Bearer <token>` except `/info` and `/pair`):
 `GET /info`, `POST /pair {code,name}`, `GET /items`, `GET /thumb?id=&size=`, `POST /trash {ids}`.
+`POST /hash {ids}` → `{hashes: {id: sha256}, missing, cloud: {id: iCloud identifier}}` (SHA-256 of the original file; Photos-library items also report their iCloud Photos identifier, so the phone can tell one synced photo from two real copies). `GET /file?id=` streams the original file (used to play videos on the phone).
 A Windows companion can implement the same API.

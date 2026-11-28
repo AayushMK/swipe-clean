@@ -121,6 +121,8 @@ public class PhotoLibraryPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "computerRequest", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "cancelBusyCheck", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getFileNames", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "hashItems", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "cloudIds", returnType: CAPPluginReturnPromise),
     ]
 
     private let imageManager = PHCachingImageManager()
@@ -146,7 +148,7 @@ public class PhotoLibraryPlugin: CAPPlugin, CAPBridgedPlugin {
         // Copies made for sharing are deleted when the share sheet closes; if the app was
         // closed mid-share, clean them up now.
         for f in (try? fm.contentsOfDirectory(at: fm.temporaryDirectory, includingPropertiesForKeys: nil)) ?? []
-        where f.lastPathComponent.hasPrefix("share-") {
+        where f.lastPathComponent.hasPrefix("share-") || f.lastPathComponent == "pcfiles" {   // + videos from computers
             try? fm.removeItem(at: f)
         }
     }
@@ -205,28 +207,83 @@ public class PhotoLibraryPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    /// Original file names (IMG_1234.HEIC…) of every photo and video, for matching copies on a
-    /// computer by name. Looking a name up costs a little per item, so they're kept for the session.
-    private static var nameCache: [String: String] = [:]
-    private static let nameLock = NSLock()
+    /// Original file name (IMG_1234.HEIC…) and size of the original file of every photo and video,
+    /// for finding copies on a computer. (The size here is the original only: Live Photo videos and
+    /// edits are separate files.) Looked up once per session.
+    private static var fileCache: [String: (String, Int64)] = [:]
+    private static let fileLock = NSLock()
+    static func primaryResource(_ a: PHAsset) -> PHAssetResource? {
+        let res = PHAssetResource.assetResources(for: a)
+        let want: [PHAssetResourceType] = a.mediaType == .video ? [.video, .fullSizeVideo] : [.photo, .fullSizePhoto]
+        return res.first { want.contains($0.type) } ?? res.first
+    }
     @objc func getFileNames(_ call: CAPPluginCall) {
         DispatchQueue.global(qos: .userInitiated).async {
             let opts = PHFetchOptions()
             opts.predicate = NSPredicate(format: "mediaType == %d || mediaType == %d",
                                          PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
             let result = PHAsset.fetchAssets(with: opts)
-            var names: [String: String] = [:]
-            names.reserveCapacity(result.count)
-            Self.nameLock.lock(); let cached = Self.nameCache; Self.nameLock.unlock()
+            var names: [String: String] = [:], sizes: [String: Int64] = [:]
+            var fresh: [String: (String, Int64)] = [:]
+            Self.fileLock.lock(); let cached = Self.fileCache; Self.fileLock.unlock()
             result.enumerateObjects { asset, _, _ in
                 let id = asset.localIdentifier
-                if let n = cached[id] { names[id] = n; return }
-                let res = PHAssetResource.assetResources(for: asset)
-                let main = res.first { [.photo, .video, .fullSizePhoto, .fullSizeVideo].contains($0.type) } ?? res.first
-                if let n = main?.originalFilename { names[id] = n }
+                var v = cached[id]
+                if v == nil, let r = Self.primaryResource(asset) {
+                    v = (r.originalFilename, (r.value(forKey: "fileSize") as? NSNumber)?.int64Value ?? 0)
+                }
+                if let v = v { names[id] = v.0; sizes[id] = v.1; fresh[id] = v }
             }
-            Self.nameLock.lock(); Self.nameCache = names; Self.nameLock.unlock()
-            call.resolve(["names": names])
+            Self.fileLock.lock(); Self.fileCache = fresh; Self.fileLock.unlock()
+            call.resolve(["names": names, "sizes": sizes])
+        }
+    }
+
+    /// SHA-256 of each photo's original file: two files with the same fingerprint are byte-for-byte
+    /// identical. Originals kept only in iCloud are downloaded to read them (nothing is saved).
+    /// Sends "hashProgress" events while it works.
+    private static var hashCache: [String: String] = [:]
+    @objc func hashItems(_ call: CAPPluginCall) {
+        let ids = call.getArray("ids", String.self) ?? []
+        DispatchQueue.global(qos: .userInitiated).async {
+            var list: [PHAsset] = []
+            PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil).enumerateObjects { a, _, _ in list.append(a) }
+            var out: [String: String] = [:], missing: [String] = []
+            for (i, a) in list.enumerated() {
+                let id = a.localIdentifier
+                Self.fileLock.lock(); let cached = Self.hashCache[id]; Self.fileLock.unlock()
+                if let h = cached ?? Self.sha256(of: a) {
+                    out[id] = h
+                    Self.fileLock.lock(); Self.hashCache[id] = h; Self.fileLock.unlock()
+                } else { missing.append(id) }
+                self.notifyListeners("hashProgress", data: ["done": i + 1, "total": list.count])
+            }
+            call.resolve(["hashes": out, "missing": missing])
+        }
+    }
+    private static func sha256(of a: PHAsset) -> String? {
+        guard let r = primaryResource(a) else { return nil }
+        let opts = PHAssetResourceRequestOptions()
+        opts.isNetworkAccessAllowed = true
+        var hasher = SHA256()
+        var ok = false
+        let sem = DispatchSemaphore(value: 0)
+        PHAssetResourceManager.default().requestData(for: r, options: opts, dataReceivedHandler: { d in
+            hasher.update(data: d)
+        }, completionHandler: { err in ok = err == nil; sem.signal() })
+        if sem.wait(timeout: .now() + 300) == .timedOut { return nil }
+        return ok ? hasher.finalize().map { String(format: "%02x", $0) }.joined() : nil
+    }
+
+    /// iCloud Photos identifiers: the same photo has the same one on every device signed in to the
+    /// same iCloud library, so it isn't a "copy" (deleting it on one device deletes it on all).
+    @objc func cloudIds(_ call: CAPPluginCall) {
+        let ids = call.getArray("ids", String.self) ?? []
+        DispatchQueue.global(qos: .userInitiated).async {
+            var out: [String: String] = [:]
+            let map = PHPhotoLibrary.shared().cloudIdentifierMappings(forLocalIdentifiers: ids)
+            for (id, r) in map { if case let .success(c) = r { out[id] = c.stringValue } }
+            call.resolve(["cloud": out])
         }
     }
 
@@ -602,6 +659,22 @@ public class PhotoLibraryPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         let pinner = PinningDelegate(pin: call.getString("pin") ?? "")
         let session = URLSession(configuration: .ephemeral, delegate: pinner, delegateQueue: nil)
+        if let ext = call.getString("saveExt") {
+            // Big files (videos): straight to a temporary file the web view can play.
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pcfiles")
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let dest = dir.appendingPathComponent("\(UUID().uuidString).\(ext.isEmpty ? "bin" : ext)")
+            session.downloadTask(with: req) { tmp, resp, err in
+                session.finishTasksAndInvalidate()
+                if let err = err { return call.reject(pinner.mismatch ? "This computer's identity changed. Pair it again." : err.localizedDescription) }
+                let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                guard status == 200, let tmp = tmp, (try? FileManager.default.moveItem(at: tmp, to: dest)) != nil else {
+                    return call.resolve(["status": status == 200 ? 500 : status])
+                }
+                call.resolve(["status": status, "path": dest.absoluteString])
+            }.resume()
+            return
+        }
         session.dataTask(with: req) { data, resp, err in
             session.finishTasksAndInvalidate()
             if let err = err { return call.reject(pinner.mismatch ? "This computer's identity changed. Pair it again." : err.localizedDescription) }

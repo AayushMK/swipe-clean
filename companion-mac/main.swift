@@ -13,6 +13,7 @@ import Network
 import CryptoKit
 import ImageIO
 import UniformTypeIdentifiers
+import AVFoundation
 
 // MARK: - Log (companion.log next to the settings; small, for troubleshooting)
 
@@ -179,7 +180,13 @@ final class Library {
             return out
         }
         guard let p = it.path else { return nil }
-        if it.kind == "video" { return nil }
+        if it.kind == "video" {
+            let gen = AVAssetImageGenerator(asset: AVURLAsset(url: URL(fileURLWithPath: p)))
+            gen.appliesPreferredTrackTransform = true
+            gen.maximumSize = CGSize(width: size, height: size)
+            guard let cg = try? gen.copyCGImage(at: CMTime(seconds: 0.5, preferredTimescale: 600), actualTime: nil) else { return nil }
+            return Self.jpeg(cg)
+        }
         guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: p) as CFURL, nil),
               let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                                                    kCGImageSourceCreateThumbnailWithTransform: true,
@@ -192,6 +199,64 @@ final class Library {
         guard let dst = CGImageDestinationCreateWithData(d, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(dst, cg, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
         return CGImageDestinationFinalize(dst) ? d as Data : nil
+    }
+
+    /// SHA-256 of the original file: equal fingerprints mean byte-for-byte identical files.
+    /// Photos-library originals kept only in iCloud are downloaded to read them.
+    private var hashCache: [String: String] = [:]   // "id|size" -> hash
+    private let hashLock = NSLock()
+    func hash(_ id: String) -> String? {
+        guard let it = item(id) else { return nil }
+        let key = "\(id)|\(it.size)"
+        hashLock.lock(); let cached = hashCache[key]; hashLock.unlock()
+        if let c = cached { return c }
+        var hasher = SHA256()
+        if let p = it.path {
+            guard let h = FileHandle(forReadingAtPath: p) else { return nil }
+            defer { try? h.close() }
+            while let d = try? h.read(upToCount: 1 << 20), !d.isEmpty { hasher.update(data: d) }
+        } else {
+            guard let a = PHAsset.fetchAssets(withLocalIdentifiers: [String(id.dropFirst(2))], options: nil).firstObject,
+                  let r = Self.primaryResource(a) else { return nil }
+            let o = PHAssetResourceRequestOptions(); o.isNetworkAccessAllowed = true
+            let sem = DispatchSemaphore(value: 0); var ok = false
+            PHAssetResourceManager.default().requestData(for: r, options: o, dataReceivedHandler: { hasher.update(data: $0) },
+                                                         completionHandler: { ok = $0 == nil; sem.signal() })
+            if sem.wait(timeout: .now() + 300) == .timedOut || !ok { return nil }
+        }
+        let h = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        hashLock.lock(); hashCache[key] = h; hashLock.unlock()
+        return h
+    }
+
+    static func primaryResource(_ a: PHAsset) -> PHAssetResource? {
+        let res = PHAssetResource.assetResources(for: a)
+        let want: [PHAssetResourceType] = a.mediaType == .video ? [.video, .fullSizeVideo] : [.photo, .fullSizePhoto]
+        return res.first { want.contains($0.type) } ?? res.first
+    }
+
+    /// iCloud Photos identifiers of Photos-library items (same on every device in the same iCloud library).
+    func cloudIds(_ ids: [String]) -> [String: String] {
+        let local = ids.filter { $0.hasPrefix("p:") }.map { String($0.dropFirst(2)) }
+        guard !local.isEmpty else { return [:] }
+        var out: [String: String] = [:]
+        for (id, r) in PHPhotoLibrary.shared().cloudIdentifierMappings(forLocalIdentifiers: local) {
+            if case let .success(c) = r { out["p:" + id] = c.stringValue }
+        }
+        return out
+    }
+
+    /// The original file, for playing a video on the phone. Photos-library items are copied to a
+    /// temporary file first (removeAfter = true).
+    func fileURL(_ id: String, done: @escaping (URL?, Bool) -> Void) {
+        guard let it = item(id) else { return done(nil, false) }
+        if let p = it.path { return done(URL(fileURLWithPath: p), false) }
+        guard let a = PHAsset.fetchAssets(withLocalIdentifiers: [String(id.dropFirst(2))], options: nil).firstObject,
+              let r = Self.primaryResource(a) else { return done(nil, false) }
+        let ext = (r.originalFilename as NSString).pathExtension
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "." + (ext.isEmpty ? "mov" : ext))
+        let o = PHAssetResourceRequestOptions(); o.isNetworkAccessAllowed = true
+        PHAssetResourceManager.default().writeData(for: r, toFile: tmp, options: o) { err in done(err == nil ? tmp : nil, true) }
     }
 
     /// Folder files → Trash (can be put back). Photos library → Recently Deleted (macOS asks on the Mac).
@@ -305,6 +370,30 @@ final class Server {
         })
         DispatchQueue.global().asyncAfter(deadline: .now() + 60) { if c.state != .cancelled { c.cancel() } }
     }
+    /// Streams a file in 1 MB pieces, so big videos never have to fit in memory.
+    private func sendFile(_ c: NWConnection, url: URL, type: String, removeAfter: Bool) {
+        guard let h = try? FileHandle(forReadingFrom: url),
+              let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value else {
+            return json(c, ["error": "Not found"], status: 404)
+        }
+        Log.write("file %@ (%lld bytes)", url.lastPathComponent, size)
+        let finish = { try? h.close(); if removeAfter { try? FileManager.default.removeItem(at: url) } }
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: \(type)\r\nContent-Length: \(size)\r\nConnection: close\r\n\r\n"
+        func next() {
+            let chunk = (try? h.read(upToCount: 1 << 20)) ?? Data()
+            if chunk.isEmpty {
+                finish()
+                c.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in Self.drainUntilClosed(c) })
+                return
+            }
+            c.send(content: chunk, completion: .contentProcessed { err in
+                if err != nil { finish(); c.cancel(); return }
+                next()
+            })
+        }
+        c.send(content: Data(head.utf8), completion: .contentProcessed { err in if err != nil { finish(); c.cancel() } else { next() } })
+    }
+
     private static func drainUntilClosed(_ c: NWConnection) {
         c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { _, _, done, err in
             if done || err != nil { c.cancel() } else { drainUntilClosed(c) }
@@ -349,6 +438,21 @@ final class Server {
             DispatchQueue.global(qos: .userInitiated).async {
                 if let d = Library.shared.thumbnail(q["id"] ?? "", size: Int(q["size"] ?? "360") ?? 360) { self.send(c, 200, "image/jpeg", d) }
                 else { self.json(c, ["error": "No preview"], status: 404) }
+            }
+        case ("POST", "/hash"):
+            let o = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
+            let ids = o["ids"] as? [String] ?? []
+            DispatchQueue.global(qos: .userInitiated).async {
+                var hashes: [String: String] = [:], missing: [String] = []
+                for id in ids { if let h = Library.shared.hash(id) { hashes[id] = h } else { missing.append(id) } }
+                self.json(c, ["hashes": hashes, "missing": missing, "cloud": Library.shared.cloudIds(ids)])
+            }
+        case ("GET", "/file"):
+            Library.shared.fileURL(q["id"] ?? "") { url, temp in
+                guard let url = url else { return self.json(c, ["error": "Not found"], status: 404) }
+                let types = ["mov": "video/quicktime", "mp4": "video/mp4", "m4v": "video/mp4", "3gp": "video/3gpp", "avi": "video/x-msvideo",
+                             "jpg": "image/jpeg", "jpeg": "image/jpeg", "heic": "image/heic", "png": "image/png"]
+                self.sendFile(c, url: url, type: types[url.pathExtension.lowercased()] ?? "application/octet-stream", removeAfter: temp)
             }
         case ("POST", "/trash"):
             let o = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]

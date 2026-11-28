@@ -133,13 +133,36 @@ async function refresh() {
       const ext = path.extname(p).toLowerCase();
       const id = idFor(p);
       next.set(id, { id, source: 'folder', name: path.basename(p), size: m.size, taken: m.taken, width: m.width, height: m.height,
-        kind: VIDEO.has(ext) ? 'video' : 'image', path: p });
+        kind: VIDEO.has(ext) ? 'video' : 'image', path: p,
+        // Files in the iCloud Photos folder are synced: deleting one deletes it from iCloud (and the phone).
+        ...(/[\\/]icloud photos[\\/]/i.test(p) ? { synced: 'icloud' } : {}) });
     } catch { /* vanished */ }
   }
   items = next;
   fs.writeFile(CACHE, JSON.stringify(meta), () => {});
   return [...items.values()];
 }
+
+// SHA-256 of a file: equal fingerprints mean byte-for-byte identical files. Cached with the file's
+// size and modified time, so unchanged files are only read once.
+function hashFile(p) {
+  return new Promise((resolve) => {
+    const h = crypto.createHash('sha256');
+    fs.createReadStream(p).on('data', (d) => h.update(d)).on('end', () => resolve(h.digest('hex'))).on('error', () => resolve(null));
+  });
+}
+async function hashItem(id) {
+  const it = items.get(id);
+  if (!it) return null;
+  const m = meta[it.path];
+  if (m?.sha && m.size === it.size) return m.sha;
+  const sha = await hashFile(it.path);
+  if (sha && m) m.sha = sha;
+  return sha;
+}
+
+const TYPES = { '.mov': 'video/quicktime', '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.3gp': 'video/3gpp', '.avi': 'video/x-msvideo',
+  '.mkv': 'video/x-matroska', '.wmv': 'video/x-ms-wmv', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.heic': 'image/heic' };
 
 async function thumbnail(id, size) {
   const it = items.get(id);
@@ -208,6 +231,24 @@ async function api(req, res) {
     if (req.method === 'GET' && url.pathname === '/thumb') {
       const buf = await thumbnail(url.searchParams.get('id') || '', Math.min(4096, Number(url.searchParams.get('size')) || 360));
       return buf ? send(res, 200, 'image/jpeg', buf) : json(res, { error: 'No preview' }, 404);
+    }
+    if (req.method === 'POST' && url.pathname === '/hash') {
+      const b = await readBody(req);
+      const ids = Array.isArray(b.ids) ? b.ids : [];
+      const hashes = {}, missing = [];
+      for (const id of ids) { const h = await hashItem(id); if (h) hashes[id] = h; else missing.push(id); }
+      fs.writeFile(CACHE, JSON.stringify(meta), () => {});
+      return json(res, { hashes, missing, cloud: {} });
+    }
+    if (req.method === 'GET' && url.pathname === '/file') {
+      // The original file, streamed (used to play videos on the phone).
+      const it = items.get(url.searchParams.get('id') || '');
+      if (!it) return json(res, { error: 'Not found' }, 404);
+      const st = await fsp.stat(it.path);
+      log('file', path.basename(it.path), st.size);
+      res.writeHead(200, { 'Content-Type': TYPES[path.extname(it.path).toLowerCase()] || 'application/octet-stream', 'Content-Length': st.size });
+      fs.createReadStream(it.path).pipe(res);
+      return;
     }
     if (req.method === 'POST' && url.pathname === '/trash') {
       const b = await readBody(req);
