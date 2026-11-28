@@ -164,6 +164,7 @@ public class PhotoLibraryPlugin extends Plugin {
                 o.put("height", c.getInt(4));
                 o.put("size", c.getLong(5));
                 o.put("type", video ? "video" : "image");
+                o.put("name", c.getString(6));
                 String where = (c.getString(6) + " " + c.getString(7)).toLowerCase();
                 if (where.contains("screenshot") || where.contains("screen record") || where.contains("screenrecord")) {
                     o.put("screenshot", true);

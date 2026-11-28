@@ -120,6 +120,7 @@ public class PhotoLibraryPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "discoverComputers", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "computerRequest", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "cancelBusyCheck", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getFileNames", returnType: CAPPluginReturnPromise),
     ]
 
     private let imageManager = PHCachingImageManager()
@@ -201,6 +202,31 @@ public class PhotoLibraryPlugin: CAPPlugin, CAPBridgedPlugin {
                 items.append(item)
             }
             call.resolve(["photos": items])
+        }
+    }
+
+    /// Original file names (IMG_1234.HEIC…) of every photo and video, for matching copies on a
+    /// computer by name. Looking a name up costs a little per item, so they're kept for the session.
+    private static var nameCache: [String: String] = [:]
+    private static let nameLock = NSLock()
+    @objc func getFileNames(_ call: CAPPluginCall) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let opts = PHFetchOptions()
+            opts.predicate = NSPredicate(format: "mediaType == %d || mediaType == %d",
+                                         PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
+            let result = PHAsset.fetchAssets(with: opts)
+            var names: [String: String] = [:]
+            names.reserveCapacity(result.count)
+            Self.nameLock.lock(); let cached = Self.nameCache; Self.nameLock.unlock()
+            result.enumerateObjects { asset, _, _ in
+                let id = asset.localIdentifier
+                if let n = cached[id] { names[id] = n; return }
+                let res = PHAssetResource.assetResources(for: asset)
+                let main = res.first { [.photo, .video, .fullSizePhoto, .fullSizeVideo].contains($0.type) } ?? res.first
+                if let n = main?.originalFilename { names[id] = n }
+            }
+            Self.nameLock.lock(); Self.nameCache = names; Self.nameLock.unlock()
+            call.resolve(["names": names])
         }
     }
 
