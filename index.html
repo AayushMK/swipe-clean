@@ -95,6 +95,7 @@
       <img class="view-face hidden" id="viewFace" alt="" />
       <div class="view-text"><b id="viewTitle"></b><span id="viewSub"></span></div>
     </div>
+    <div class="view-actions hidden" id="viewActions"></div>
 
     <nav class="tabs" role="tablist">
       <button class="tab active" data-tab="pending" role="tab">To review <b id="cPending">0</b></button>
@@ -178,6 +179,22 @@
       </button>
     </div>
     <p class="swiper-hint">Tap to see full size · right to keep · left to delete</p>
+  </div>
+
+  <!-- Copies on the phone and a computer: decide one pair at a time -->
+  <div class="swiper pairs hidden" id="pairs" aria-modal="true" role="dialog" aria-labelledby="pairsTitle">
+    <div class="swiper-top">
+      <button class="back-pill" id="pairsClose" aria-label="Close">
+        <svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>
+        <span>Back</span>
+      </button>
+      <div class="pairs-head"><b id="pairsTitle">Copies</b><span id="pairsLeft"></span></div>
+      <button class="round undo" id="pairsUndo" aria-label="Undo">
+        <svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>
+      </button>
+    </div>
+    <div class="pair-stage" id="pairStage"></div>
+    <div class="pair-actions" id="pairActions"></div>
   </div>
 
   <!-- Photo viewer / actions for kept & deleted -->
