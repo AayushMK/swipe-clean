@@ -59,6 +59,7 @@ let access = 'granted';         // native: granted | limited | denied | prompt
 const thumbUrls = new Map();    // id -> displayable URL
 
 const $ = (id) => document.getElementById(id);
+const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const byStatus = (s) => photos.filter((p) => p.status === s);
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const isVideo = (p) => p.kind === 'video';
@@ -420,6 +421,15 @@ function makeCell(p) {
   cell.append(check);
   if (sel.ids.has(p.id)) cell.classList.add('sel');
   if (view?.kind === 'dups' && view.groups.some((g) => g[0] === p.id)) cell.classList.add('dup-first');
+  if (view?.kind === 'remote' && p.remote) {
+    const d = pcReview(p.remote.comp)[p.remote.itemId];
+    if (d) {
+      const b = document.createElement('span');
+      b.className = 'src ' + (d === 'trash' ? 'marked' : 'kept');
+      b.textContent = d === 'trash' ? 'To delete' : 'Kept';
+      cell.append(b);
+    }
+  }
   if (view?.kind === 'pcdups') {
     const b = document.createElement('span');
     b.className = 'src' + (p.remote ? '' : ' phone');
@@ -905,9 +915,20 @@ function closeView() {
   render();
 }
 
+function renderViewActions() {
+  const box = $('viewActions');
+  box.textContent = '';
+  box.classList.toggle('hidden', view?.kind !== 'remote' || !gridList.length);
+  if (view?.kind !== 'remote' || !gridList.length) return;
+  const comp = view.comp, marked = pcMarked(comp);
+  const btn = (label, cls, fn) => { const b = document.createElement('button'); b.type = 'button'; b.className = cls; b.textContent = label; b.onclick = fn; box.append(b); };
+  btn('Swipe through them', 'primary small', () => openSwiper(null, comp));
+  if (marked.length) btn(`Move ${marked.length} to ${binName(comp)}`, 'danger-btn small', () => applyPcMarked(comp));
+}
+
 function renderViewBar() {
   $('viewBar').classList.toggle('hidden', !view);
-  if (!view) return;
+  if (!view) { renderViewActions(); return; }
   $('viewTitle').textContent = view.title;
   const n = gridList.length;
   const scanning = indexState?.running ? ' · still scanning, more may appear' : '';
@@ -917,7 +938,9 @@ function renderViewBar() {
       ? `${plural(view.groups.length, 'photo')} with copies · ${extra} ${extra === 1 ? 'copy' : 'copies'} selected — check, then Delete`
       : 'No copies found between this phone and the computer 🎉';
   } else if (view.kind === 'remote') {
-    $('viewSub').textContent = n ? `${itemWord(n, gridList)} on this computer · Select to move to its ${binName(view.comp)}` : 'No photos found. Add a folder in the companion (on a Mac, the Photos library too).';
+    const review = pcReview(view.comp);
+    const left = gridList.filter((p) => !review[p.remote.itemId]).length;
+    $('viewSub').textContent = n ? `${itemWord(n, gridList)} on this computer · ${left} not reviewed yet` : 'No photos found. Add a folder in the companion (on a Mac, the Photos library too).';
   } else if (view.kind === 'dups') {
     const extra = view.groups.reduce((a, g) => a + g.length - 1, 0);
     $('viewSub').textContent = view.groups.length
@@ -926,6 +949,7 @@ function renderViewBar() {
   } else {
     $('viewSub').textContent = (n ? `${itemWord(n, gridList)}` : 'No matches yet') + (n ? ' · Select to share or delete' : '') + scanning;
   }
+  renderViewActions();
   $('viewFace').classList.toggle('hidden', !view.face);
   if (view.face) $('viewFace').src = view.face;
 }
@@ -1181,6 +1205,199 @@ async function loadComputerItems(comp) {
   return [...remoteItems.values()].filter((p) => p.remote.comp === comp);
 }
 
+/* Reviewing a computer's photos with the swipe deck. Choices are remembered per computer:
+   kept photos don't come back, and ones marked for deleting wait until you confirm, then go
+   to that computer's Trash / Recycle Bin (never deleted outright). */
+const pcReviewKey = (comp) => `pcReview:${comp.id}`;
+const pcReview = (comp) => JSON.parse(localStorage.getItem(pcReviewKey(comp)) || '{}');
+function setPcReview(comp, itemId, status) {
+  const r = pcReview(comp);
+  if (status) r[itemId] = status; else delete r[itemId];
+  localStorage.setItem(pcReviewKey(comp), JSON.stringify(r));
+}
+const pcMarked = (comp) => {
+  const r = pcReview(comp);
+  return [...remoteItems.values()].filter((p) => p.remote.comp.id === comp.id && r[p.remote.itemId] === 'trash');
+};
+async function applyPcMarked(comp) {
+  const list = pcMarked(comp);
+  if (!list.length) return;
+  await deleteMixed(list);
+  list.forEach((p) => { if (!remoteItems.has(p.id)) setPcReview(comp, p.remote.itemId, null); });
+  render();
+}
+
+/* ---------- Copies on the phone and a computer, one pair at a time ----------
+   Each group is [phone photo, ...its copies on the computer], or [computer copy, ...more copies]
+   for copies within the computer. You pick what stays; nothing is deleted until you tap Apply.
+   Phone photos go to Deleted (restorable), computer files to its Trash / Recycle Bin. */
+
+const pairs = { comp: null, groups: [], i: 0, choices: [] };
+const anyItem = (id) => remoteItems.get(id) || photos.find((x) => x.id === id);
+
+function pairInfo(g) {
+  const a = anyItem(g[0]);
+  const b = g.slice(1).map(anyItem).filter(Boolean);
+  const cross = a && !a.remote;
+  const name = pairs.comp.name;
+  return {
+    a, b, cross,
+    aLabel: cross ? 'This phone' : `${name} · copy 1`,
+    bLabel: cross ? (b.length > 1 ? `${name} · ${b.length} copies` : name) : (b.length > 1 ? `${name} · copies 2–${b.length + 1}` : `${name} · copy 2`),
+    keepA: cross ? 'Keep on phone only' : 'Keep copy 1 only',
+    keepB: cross ? `Keep on ${name} only` : (b.length > 1 ? 'Keep the other copies' : 'Keep copy 2 only'),
+    exact: !!(a && b[0] && a.size && a.size === b[0].size && a.width === b[0].width && a.height === b[0].height),
+  };
+}
+
+// What a choice deletes: 'a' keeps side A only, 'b' keeps side B only, 'both', 'none'.
+function pairDeletes(g, choice) {
+  const { a, b } = pairInfo(g);
+  if (choice === 'a') return b;
+  if (choice === 'b') return [a];
+  if (choice === 'none') return [a, ...b];
+  return [];
+}
+
+function openPairs(comp, groups) {
+  Object.assign(pairs, { comp, groups, i: 0, choices: [] });
+  $('pairsTitle').textContent = `This phone and ${comp.name}`;
+  $('pairs').classList.remove('hidden');
+  document.body.style.overflow = 'hidden';
+  history.pushState({ pairs: true }, '');
+  renderPair();
+}
+
+function closePairs(fromPop = false, { ask = true } = {}) {
+  if ($('pairs').classList.contains('hidden')) return;
+  const decided = pairs.choices.filter((c) => c !== 'both').length;
+  if (ask && decided && pairs.i < pairs.groups.length
+      && confirm(`Apply what you chose for ${plural(pairs.choices.length, 'pair')} so far?\n\nCancel throws those choices away.`)) {
+    applyPairs();
+    return;
+  }
+  $('pairs').classList.add('hidden');
+  $('pairStage').textContent = '';
+  document.body.style.overflow = '';
+  if (!fromPop && history.state?.pairs) history.back();
+  render();
+}
+
+function pairSide(p, label, isPhone) {
+  const side = document.createElement('div');
+  side.className = 'pair-side';
+  const pic = document.createElement('button');
+  pic.type = 'button'; pic.className = 'pic'; pic.setAttribute('aria-label', `See ${label} full size`);
+  const img = document.createElement('img');
+  img.alt = ''; img.draggable = false;
+  const quick = thumbUrlNow(p);
+  if (quick) img.src = quick;
+  Promise.resolve(loadFull(p)).then((u) => { if (u && img.isConnected !== false) img.src = u; });
+  pic.append(img);
+  pic.onclick = () => openViewer(p, { readOnly: true });
+  const who = document.createElement('span');
+  who.className = 'who' + (isPhone ? ' phone' : '');
+  who.textContent = label;
+  const meta = document.createElement('div');
+  meta.className = 'meta';
+  const px = p.width ? `${p.width} × ${p.height}` : '';
+  meta.innerHTML = [fmtDate(p.taken), [px, fmtBytes(p.size)].filter(Boolean).join(' · '), p.name || '']
+    .filter(Boolean).map((t) => esc(t)).join('<br>');
+  side.append(pic, who, meta);
+  return side;
+}
+
+function renderPair() {
+  const stage = $('pairStage'), actions = $('pairActions');
+  stage.textContent = ''; actions.textContent = '';
+  $('pairsUndo').disabled = pairs.choices.length === 0;
+  const total = pairs.groups.length;
+  if (pairs.i >= total) { renderPairsDone(); return; }
+  $('pairsLeft').textContent = `${pairs.i + 1} of ${total}`;
+  const g = pairs.groups[pairs.i];
+  const info = pairInfo(g);
+  if (!info.a || !info.b.length) { pairs.choices.push('both'); pairs.i++; renderPair(); return; }
+
+  const match = document.createElement('div');
+  match.className = 'pair-match' + (info.exact ? ' exact' : '');
+  match.textContent = info.exact ? 'Exact copy · same file size and pixels' : 'Same photo · different file (converted or edited)';
+  const sides = document.createElement('div');
+  sides.className = 'pair-sides';
+  sides.append(pairSide(info.a, info.aLabel, info.cross), pairSide(info.b[0], info.bLabel, false));
+  stage.append(match, sides);
+
+  const btn = (label, cls, choice) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = cls; b.textContent = label;
+    b.onclick = () => choosePair(choice);
+    actions.append(b);
+  };
+  btn(info.keepA, 'keep-one', 'a');
+  btn(info.keepB, 'keep-one', 'b');
+  btn('Keep both', 'both', 'both');
+  btn(info.b.length > 1 ? 'Delete all' : 'Delete both', 'none', 'none');
+  const left = total - pairs.i;
+  if (left > 1) {
+    const all = document.createElement('button');
+    all.type = 'button'; all.className = 'all wide';
+    all.textContent = info.cross ? `Keep only the phone copy for all ${left} left` : `Keep only copy 1 for all ${left} left`;
+    all.onclick = () => { while (pairs.i < total) { pairs.choices.push('a'); pairs.i++; } renderPair(); };
+    actions.append(all);
+  }
+}
+
+function choosePair(choice) {
+  const sides = $('pairStage').querySelectorAll('.pair-side');
+  const going = { a: [false, true], b: [true, false], both: [false, false], none: [true, true] }[choice];
+  sides.forEach((el, k) => el.classList.add(going[k] ? 'going' : 'staying'));
+  if (navigator.vibrate) navigator.vibrate(8);
+  pairs.choices.push(choice);
+  pairs.i++;
+  setTimeout(renderPair, 260);
+}
+
+function undoPair() {
+  if (!pairs.choices.length) return;
+  pairs.choices.pop();
+  pairs.i = pairs.choices.length;
+  renderPair();
+}
+
+function pairsPlan() {
+  const del = pairs.choices.flatMap((c, k) => pairDeletes(pairs.groups[k], c));
+  const phone = del.filter((p) => !p.remote), pc = del.filter((p) => p.remote);
+  const kept = pairs.choices.filter((c) => c === 'both').length;
+  return { del, phone, pc, kept };
+}
+
+function renderPairsDone() {
+  const { del, phone, pc, kept } = pairsPlan();
+  const comp = pairs.comp;
+  $('pairsLeft').textContent = `All ${pairs.groups.length} checked`;
+  const lines = [];
+  if (phone.length) lines.push(`${itemWord(phone.length, phone)} to Deleted on this phone (you can restore ${phone.length === 1 ? 'it' : 'them'} for ${plural(settings.retentionDays, 'day')})`);
+  if (pc.length) lines.push(`${itemWord(pc.length, pc)} to the ${binName(comp)} on ${comp.name}`);
+  if (kept) lines.push(`${plural(kept, 'pair')} kept on both`);
+  $('pairStage').innerHTML = `<div class="pair-done"><div>
+    <div class="big">${del.length ? '🧹' : '✨'}</div>
+    <h3>${del.length ? 'Ready to clean up' : 'Nothing to delete'}</h3>
+    <ul>${lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>
+    ${del.length ? '<button class="primary small" id="pairsApply">Apply</button>' : ''}
+    <p><button class="link" id="pairsDiscard">${del.length ? 'Close without changing anything' : 'Close'}</button></p>
+  </div></div>`;
+  $('pairActions').textContent = '';
+  if (del.length) $('pairsApply').onclick = applyPairs;
+  $('pairsDiscard').onclick = () => closePairs(false, { ask: false });
+}
+
+async function applyPairs() {
+  const { del } = pairsPlan();
+  if (!del.length) { closePairs(false, { ask: false }); return; }
+  const done = await deleteMixed(del);
+  if (done === false) return;   // cancelled the computer confirmation: stay here
+  closePairs(false, { ask: false });
+}
+
 async function browseComputer(comp) {
   $('pcSheet').classList.add('hidden');
   busy(`Loading photos from ${comp.name}…`);
@@ -1233,12 +1450,8 @@ async function findComputerCopies(comp) {
       else seen.set(k, r.id);
     }
     const list = [...groups.values()];
-    openView({ kind: 'pcdups', title: `Copies on ${comp.name}`, ids: list.flat(), groups: list, face: null, comp });
-    if (list.length) {
-      setSelecting(true);
-      sel.ids = new Set(list.flatMap((g) => g.slice(1)));
-      render();
-    }
+    if (!list.length) { toast(`No copies found between this phone and ${comp.name} 🎉`); return; }
+    openPairs(comp, list);
   } catch (e) { toast(e.message); } finally { busy(''); }
 }
 
@@ -1250,7 +1463,7 @@ async function deleteMixed(list, { confirmFirst = true } = {}) {
   if (confirmFirst && remote.length) {
     const where = [...byComp.keys()].map((c) => c.name).join(', ');
     const fromPhotos = remote.some((p) => p.remote.source === 'photos');
-    if (!confirm(`Move ${itemWord(remote.length, remote)} to the ${binNames([...byComp.keys()])} on ${where}?${fromPhotos ? '\n\nPhotos-app items go to Recently Deleted; your Mac will ask you to confirm.' : ''}`)) return;
+    if (!confirm(`Move ${itemWord(remote.length, remote)} to the ${binNames([...byComp.keys()])} on ${where}?${fromPhotos ? '\n\nPhotos-app items go to Recently Deleted; your Mac will ask you to confirm.' : ''}`)) return false;
   }
   busy(remote.length ? `Moving to the ${binNames([...byComp.keys()])}…` : '');
   let moved = 0;
@@ -1278,6 +1491,7 @@ async function deleteMixed(list, { confirmFirst = true } = {}) {
   if (moved) parts.push(`${itemWord(moved, remote)} moved to the ${binNames([...byComp.keys()])}`);
   if (local.length) parts.push(`${itemWord(local.length, local)} moved to Deleted`);
   if (parts.length) toast(parts.join(' · '));
+  return true;
 }
 
 function renderComputersButton() {
@@ -1384,9 +1598,21 @@ async function setStatus(p, status) {
 
 const swipe = { queue: [], index: 0, history: [], urls: new Map(), goalCelebrated: false, muted: true };
 
-function openSwiper(startId) {
-  const list = sortList(byStatus('pending'), 'pending');
-  if (!list.length) return;
+// comp: swipe through that computer's photos (the ones on screen) instead of the phone's.
+function openSwiper(startId, comp = null) {
+  swipe.comp = comp;
+  let list;
+  if (comp) {
+    const review = pcReview(comp);
+    const all = (view?.ids || []).map((id) => remoteItems.get(id)).filter(Boolean);
+    list = all.filter((p) => !review[p.remote.itemId]);
+    const tapped = startId && all.find((p) => p.id === startId);
+    if (tapped && !list.includes(tapped)) list.unshift(tapped);   // looking again at one you already decided on
+  } else {
+    list = sortList(byStatus('pending'), 'pending');
+  }
+  if (!list.length) { if (comp) toast(`You’ve been through every photo on ${comp.name}`); return; }
+  $('swiperClose').querySelector('span').textContent = comp ? comp.name : 'All photos';
   let start = startId ? list.findIndex((p) => p.id === startId) : 0;
   if (start < 0) start = 0;
   // start at the tapped photo, then continue with the rest
@@ -1510,6 +1736,17 @@ function renderDeck() {
   deck.textContent = '';
   updateSwiperBar();
 
+  if (swipe.index >= swipe.queue.length && swipe.comp) {
+    const comp = swipe.comp, marked = pcMarked(comp);
+    deck.innerHTML = `<div class="card-done">
+      <div><div class="big">✨</div><h3>Done with ${esc(comp.name)}</h3>
+      <p>${marked.length ? `${itemWord(marked.length, marked)} marked to move to the ${binName(comp)}. Nothing is deleted until you confirm.` : 'Nothing marked for deleting.'}</p>
+      ${marked.length ? `<button class="primary small" id="doneApply">Move ${itemWord(marked.length, marked)} to the ${binName(comp)}</button>` : ''}
+      <button class="link" id="doneBack">Back to ${esc(comp.name)}</button></div></div>`;
+    $('doneBack').onclick = () => closeSwiper();
+    if (marked.length) $('doneApply').onclick = async () => { closeSwiper(); await applyPcMarked(comp); };
+    return;
+  }
   if (swipe.index >= swipe.queue.length) {
     const goalDone = todayCount() >= settings.dailyGoal;
     const n = byStatus('trash').length;
@@ -1731,7 +1968,8 @@ async function decide(status) {
   if (navigator.vibrate) navigator.vibrate(status === 'trash' ? 18 : 8);
 
   swipe.history.push({ id: p.id });
-  await setStatus(p, status);
+  if (p.remote) setPcReview(p.remote.comp, p.remote.itemId, status);   // applied when you confirm
+  else await setStatus(p, status);
   bumpToday(1);
   swipe.index++;
 
@@ -1748,9 +1986,10 @@ async function decide(status) {
 async function undo() {
   const last = swipe.history.pop();
   if (!last || deciding) return;
-  const p = photos.find((x) => x.id === last.id);
+  const p = remoteItems.get(last.id) || photos.find((x) => x.id === last.id);
   if (!p) return;
-  await setStatus(p, 'pending');
+  if (p.remote) setPcReview(p.remote.comp, p.remote.itemId, null);
+  else await setStatus(p, 'pending');
   bumpToday(-1);
   swipe.index = Math.max(0, swipe.index - 1);
   swipe.queue[swipe.index] = p;
@@ -2002,9 +2241,10 @@ async function loadDetail() {
 
 // The viewer moves through a list: what's left to review (from the swipe view) or the
 // photos in the current tab (Kept / Deleted). Swipe left for the next one, right for the previous.
-async function openViewer(p, { fromSwipe = false } = {}) {
+async function openViewer(p, { fromSwipe = false, readOnly = false } = {}) {
   pv.fromSwipe = fromSwipe;
-  pv.list = fromSwipe ? swipe.queue.slice(swipe.index) : [...gridList];
+  pv.readOnly = readOnly;
+  pv.list = readOnly ? [p] : fromSwipe ? swipe.queue.slice(swipe.index) : [...gridList];
   pv.i = Math.max(0, pv.list.findIndex((x) => x.id === p.id));
   pv.cache = new Map();
   const viewer = $('viewer');
@@ -2115,7 +2355,8 @@ function pvActions(p) {
   };
   $('viewerShare').classList.toggle('hidden', !!p.remote);
   $('viewerSimilar').classList.toggle('hidden', !NATIVE || !!p.remote);
-  if (p.remote) {
+  if (pv.readOnly) return;
+  if (p.remote && !pv.fromSwipe) {
     add(`Move to ${binName(p.remote.comp)} on ${p.remote.comp.name}`, 'trash', async () => { await deleteMixed([p], { confirmFirst: false }); });
     return;
   }
@@ -2434,11 +2675,12 @@ function bind() {
   $('grid').addEventListener('click', (e) => {
     const cell = e.target.closest('.cell');
     if (!cell) return;
-    const p = photos.find((x) => x.id === cell.dataset.id);
+    const p = remoteItems.get(cell.dataset.id) || photos.find((x) => x.id === cell.dataset.id);
     if (!p) return;
     if (sel.suppressClick) { sel.suppressClick = false; return; }
     if (sel.on) { toggleSelected(p.id); return; }
-    if (view) openViewer(p);
+    if (view?.kind === 'remote') openSwiper(p.id, view.comp);
+    else if (view) openViewer(p);
     else if (p.status === 'pending') openSwiper(p.id);
     else openViewer(p);
   });
@@ -2447,7 +2689,9 @@ function bind() {
   $('btnKeep').onclick = () => decide('kept');
   $('btnTrash').onclick = () => decide('trash');
   $('btnUndo').onclick = undo;
-  window.addEventListener('popstate', () => closeSwiper(true));
+  window.addEventListener('popstate', () => { closeSwiper(true); closePairs(true, { ask: false }); });
+  $('pairsClose').onclick = () => closePairs();
+  $('pairsUndo').onclick = undoPair;
   document.addEventListener('keydown', (e) => {
     if ($('swiper').classList.contains('hidden')) return;
     if (e.key === 'ArrowRight') decide('kept');
