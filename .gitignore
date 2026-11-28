@@ -3,3 +3,4 @@ node_modules/
 .DS_Store
 *.apk
 companion-mac/build/
+companion-windows/dist/

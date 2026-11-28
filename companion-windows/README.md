@@ -6,7 +6,15 @@ Nothing is uploaded anywhere. Photos only travel over your home Wi-Fi, between t
 
 It speaks the same protocol as the Mac companion ([../companion-mac/README.md](../companion-mac/README.md)), so the phone app works with both without changes.
 
-## Run it
+## Download for a PC (no install)
+
+`./build-windows.sh` (run on a Mac or Linux) makes `dist/SwipeCleanCompanion-Windows.zip`, about 51 MB. It carries Windows' own `node.exe` (the official nodejs.org build, checked against its SHA-256 list) and the Windows build of sharp. On the PC:
+
+1. Unzip it anywhere and double-click **Start Swipe Clean Companion**. The file isn't signed, so Windows SmartScreen may warn first: click **More info**, then **Run anyway**.
+2. Allow it on **Private networks** when Windows Firewall asks.
+3. The pairing page opens in the browser.
+
+## Run it from source
 
 You need [Node.js](https://nodejs.org) 20 or newer.
 
