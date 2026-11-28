@@ -461,7 +461,8 @@ function renderGrid() {
   if (moreObserver) { moreObserver.disconnect(); moreObserver.observe($('gridEnd')); }
 
   const empty = $('empty');
-  empty.classList.toggle('hidden', gridList.length > 0);
+  // Inside a view (person, copies, a computer) the subtitle already explains an empty list.
+  empty.classList.toggle('hidden', gridList.length > 0 || !!view);
   if (!gridList.length) {
     const days = settings.retentionDays;
     if (NATIVE && access === 'denied') {
@@ -653,11 +654,12 @@ function renderSelection() {
     kept: [['Share', '', 'share'], ['Back to review', '', 'pending'], ['Delete', 'trash', 'trash']],
     trash: [['Restore', '', 'kept'], [NATIVE ? 'Delete from phone' : 'Delete permanently', 'trash', 'forever']],
     view: [['Share', 'keep', 'share'], ['Delete', 'trash', 'trash']],
-    remote: [['Move to Trash on computer', 'trash', 'pctrash']],
+    remote: [[`Move to ${binName(view?.comp)}`, 'trash', 'pctrash']],
     pcdups: [['Delete selected copies', 'trash', 'pcdelete']],
   }[key];
-  if (bar.dataset.tab !== key) {
-    bar.dataset.tab = key;
+  const barKey = key === 'remote' ? `remote:${binName(view?.comp)}` : key;
+  if (bar.dataset.tab !== barKey) {
+    bar.dataset.tab = barKey;
     bar.textContent = '';
     actions.forEach(([label, cls, to]) => {
       const b = document.createElement('button');
@@ -915,7 +917,7 @@ function renderViewBar() {
       ? `${plural(view.groups.length, 'photo')} with copies · ${extra} ${extra === 1 ? 'copy' : 'copies'} selected — check, then Delete`
       : 'No copies found between this phone and the computer 🎉';
   } else if (view.kind === 'remote') {
-    $('viewSub').textContent = n ? `${itemWord(n, gridList)} on this computer · Select to move to its Trash` : 'No photos found. Add a folder or the Photos library in the companion’s menu.';
+    $('viewSub').textContent = n ? `${itemWord(n, gridList)} on this computer · Select to move to its ${binName(view.comp)}` : 'No photos found. Add a folder in the companion (on a Mac, the Photos library too).';
   } else if (view.kind === 'dups') {
     const extra = view.groups.reduce((a, g) => a + g.length - 1, 0);
     $('viewSub').textContent = view.groups.length
@@ -1121,8 +1123,8 @@ function setupFindAndShare() {
 }
 
 
-/* ---------- Computers (Swipe Clean Companion on a Mac) ----------
-   The companion shows a 6-digit code in the Mac's menu bar. The phone finds it on the Wi-Fi, pairs
+/* ---------- Computers (Swipe Clean Companion on a Mac or Windows PC) ----------
+   The companion shows a 6-digit code (Mac: menu bar; Windows: its window). The phone finds it on the Wi-Fi, pairs
    with the code, and from then on only talks to that computer's certificate (pinned). Photos never
    leave your home network. */
 
@@ -1130,6 +1132,9 @@ let computers = JSON.parse(localStorage.getItem('computers') || '[]');
 const remoteItems = new Map();   // 'r:<computer>:<item>' -> photo-like object
 const saveComputers = () => localStorage.setItem('computers', JSON.stringify(computers));
 const phoneName = () => (IOS ? 'iPhone' : 'Android phone');
+const binName = (c) => (c && c.platform === 'windows' ? 'Recycle Bin' : 'Trash');
+// One word for a set of computers: Trash, Recycle Bin, or "Trash / Recycle Bin" when mixed.
+const binNames = (comps) => [...new Set(comps.map(binName))].join(' / ');
 
 async function rediscover(comp) {
   try {
@@ -1200,7 +1205,14 @@ async function findComputerCopies(comp) {
       if (!phoneByDims.has(k)) phoneByDims.set(k, []);
       phoneByDims.get(k).push(p);
     }
-    const same = (a, b) => (a.size && b.size && a.size === b.size) || Math.abs((a.taken || 0) - (b.taken || 0)) < 2000;
+    // Same capture time. Photos without a time zone in their EXIF get read in different zones by the
+    // phone and the computer, so a whole number of quarter-hours apart (up to 14 h) also counts.
+    const sameTime = (a, b) => {
+      if (!a.taken || !b.taken) return false;
+      const dt = Math.abs(a.taken - b.taken), q = dt % 900000;
+      return dt < 2000 || (dt <= 14 * 3600000 && (q < 2000 || q > 898000));
+    };
+    const same = (a, b) => (a.size && b.size && a.size === b.size) || sameTime(a, b);
     const groups = new Map();   // phone id (or first computer id) -> ids
     const used = new Set();
     for (const r of remote) {
@@ -1238,9 +1250,9 @@ async function deleteMixed(list, { confirmFirst = true } = {}) {
   if (confirmFirst && remote.length) {
     const where = [...byComp.keys()].map((c) => c.name).join(', ');
     const fromPhotos = remote.some((p) => p.remote.source === 'photos');
-    if (!confirm(`Move ${itemWord(remote.length, remote)} to the Trash on ${where}?${fromPhotos ? '\n\nPhotos-app items go to Recently Deleted; your Mac will ask you to confirm.' : ''}`)) return;
+    if (!confirm(`Move ${itemWord(remote.length, remote)} to the ${binNames([...byComp.keys()])} on ${where}?${fromPhotos ? '\n\nPhotos-app items go to Recently Deleted; your Mac will ask you to confirm.' : ''}`)) return;
   }
-  busy(remote.length ? 'Moving to the computer’s Trash…' : '');
+  busy(remote.length ? `Moving to the ${binNames([...byComp.keys()])}…` : '');
   let moved = 0;
   try {
     for (const [comp, items] of byComp) {
@@ -1263,15 +1275,16 @@ async function deleteMixed(list, { confirmFirst = true } = {}) {
   setSelecting(false);
   render();
   const parts = [];
-  if (moved) parts.push(`${itemWord(moved, remote)} moved to the computer’s Trash`);
+  if (moved) parts.push(`${itemWord(moved, remote)} moved to the ${binNames([...byComp.keys()])}`);
   if (local.length) parts.push(`${itemWord(local.length, local)} moved to Deleted`);
   if (parts.length) toast(parts.join(' · '));
 }
 
 function renderComputersButton() {
   const c = computers[0];
-  $('pcTitle').textContent = c ? c.name : 'Your computer';
-  $('pcSub').textContent = c ? 'Browse its photos or remove copies' : 'See photos on your Mac and remove copies';
+  $('pcTitle').textContent = computers.length > 1 ? 'Your computers' : c ? c.name : 'Your computer';
+  $('pcSub').textContent = computers.length > 1 ? computers.map((x) => x.name).join(', ')
+    : c ? 'Browse its photos or remove copies' : 'See photos on your Mac or PC and remove copies';
 }
 
 async function openComputers() {
@@ -1291,9 +1304,9 @@ async function openComputers() {
   });
   const add = document.createElement('div');
   add.className = 'pc-card';
-  add.innerHTML = `<b>${computers.length ? 'Connect another computer' : 'Connect your Mac'}</b>
-    <ol class="pc-steps"><li>Open <b>Swipe Clean Companion</b> on your Mac. It sits in the menu bar.</li>
-    <li>Keep this phone on the same Wi-Fi.</li><li>Pick your Mac below and type the 6-digit code from its menu.</li></ol>
+  add.innerHTML = `<b>${computers.length ? 'Connect another computer' : 'Connect your computer'}</b>
+    <ol class="pc-steps"><li>Open <b>Swipe Clean Companion</b> on your Mac (it sits in the menu bar) or Windows PC.</li>
+    <li>Keep this phone on the same Wi-Fi.</li><li>Pick your computer below and type the 6-digit code the companion shows.</li></ol>
     <div id="pcFound"><small>Looking for computers…</small></div>`;
   body.append(add);
   try {
@@ -1318,7 +1331,7 @@ async function openComputers() {
 
 function askCode(f) {
   const box = $('pcFound');
-  box.innerHTML = `<small>Type the code shown in the menu bar of <b></b></small>
+  box.innerHTML = `<small>Type the 6-digit code that Swipe Clean Companion shows on <b></b></small>
     <input class="pc-code" id="pcCode" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000" />
     <div class="pc-actions" style="margin-top:10px"><button class="primary" id="pcPair">Connect</button></div>`;
   box.querySelector('b').textContent = f.name;
@@ -1329,10 +1342,10 @@ function askCode(f) {
     if (code.length !== 6) { toast('The code has 6 digits'); return; }
     try {
       const r = await Lib.computerRequest({ host: f.host, port: f.port, path: '/pair', method: 'POST', body: { code, name: phoneName() }, pin: f.fp || '' });
-      if (r.status !== 200) { toast('That code didn’t work. Check the Mac’s menu bar for the current code.'); return; }
-      const { token, name } = JSON.parse(r.text);
+      if (r.status !== 200) { toast('That code didn’t work. Check the companion for the current code.'); return; }
+      const { token, name, platform } = JSON.parse(r.text);
       const fp = f.fp || r.fp;
-      computers.push({ id: fp.slice(0, 12), name: name || f.name, host: f.host, port: f.port, fp, token });
+      computers.push({ id: fp.slice(0, 12), name: name || f.name, host: f.host, port: f.port, fp, token, platform: platform || 'mac' });
       saveComputers();
       renderComputersButton();
       toast(`Connected to ${name || f.name}`);
@@ -2103,7 +2116,7 @@ function pvActions(p) {
   $('viewerShare').classList.toggle('hidden', !!p.remote);
   $('viewerSimilar').classList.toggle('hidden', !NATIVE || !!p.remote);
   if (p.remote) {
-    add(`Move to Trash on ${p.remote.comp.name}`, 'trash', async () => { await deleteMixed([p], { confirmFirst: false }); });
+    add(`Move to ${binName(p.remote.comp)} on ${p.remote.comp.name}`, 'trash', async () => { await deleteMixed([p], { confirmFirst: false }); });
     return;
   }
   if (pv.fromSwipe) {
