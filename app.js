@@ -253,7 +253,7 @@ async function syncNativeLibrary() {
     inLib.add(a.id);
     const s = stored.get(a.id);
     return {
-      id: a.id, name: '', taken: a.taken || 0, width: a.width, height: a.height,
+      id: a.id, name: a.name || '', taken: a.taken || 0, width: a.width, height: a.height,
       kind: a.type === 'video' ? 'video' : 'image', duration: a.duration, size: a.size ?? sizeCache[a.id],
       screenshot: !!a.screenshot,
       status: s?.status || 'pending', reviewedAt: s?.reviewedAt || 0, trashedAt: s?.trashedAt || 0,
@@ -1169,7 +1169,29 @@ async function rediscover(comp) {
   return false;
 }
 
+// A computer's address can change (new Wi-Fi lease, a VPN or virtual network adapter on the PC).
+// Before talking to it, check quickly that the saved address answers; if not, look it up again,
+// instead of waiting for a long request to time out. Checked at most once a minute.
+const pcSeenAt = new Map();    // computer id -> time it last answered
+const pcChecking = new Map();  // computer id -> check in progress (thumbnails ask all at once)
+function pcReachable(comp) {
+  if (Date.now() - (pcSeenAt.get(comp.id) || 0) < 60000) return Promise.resolve();
+  if (!pcChecking.has(comp.id)) {
+    pcChecking.set(comp.id, (async () => {
+      try {
+        await Lib.computerRequest({ host: comp.host, port: comp.port, path: '/info', method: 'GET', token: comp.token, pin: comp.fp, timeout: 4 });
+      } catch (e) {
+        if (/identity changed/.test(e?.message || '')) throw e;
+        await rediscover(comp);
+      }
+      pcSeenAt.set(comp.id, Date.now());
+    })().finally(() => pcChecking.delete(comp.id)));
+  }
+  return pcChecking.get(comp.id);
+}
+
 async function pcCall(comp, path, { method = 'GET', body, binary = false, timeout = 30 } = {}) {
+  await pcReachable(comp);
   const go = () => Lib.computerRequest({ host: comp.host, port: comp.port, path, method, body, token: comp.token, pin: comp.fp, binary, timeout });
   let r;
   try { r = await go(); } catch (e) {
@@ -1232,7 +1254,7 @@ async function applyPcMarked(comp) {
    for copies within the computer. You pick what stays; nothing is deleted until you tap Apply.
    Phone photos go to Deleted (restorable), computer files to its Trash / Recycle Bin. */
 
-const pairs = { comp: null, groups: [], i: 0, choices: [] };
+const pairs = { comp: null, groups: [], reasons: [], i: 0, choices: [] };
 const anyItem = (id) => remoteItems.get(id) || photos.find((x) => x.id === id);
 
 function pairInfo(g) {
@@ -1259,8 +1281,8 @@ function pairDeletes(g, choice) {
   return [];
 }
 
-function openPairs(comp, groups) {
-  Object.assign(pairs, { comp, groups, i: 0, choices: [] });
+function openPairs(comp, groups, reasons = []) {
+  Object.assign(pairs, { comp, groups, reasons, i: 0, choices: [] });
   $('pairsTitle').textContent = `This phone and ${comp.name}`;
   $('pairs').classList.remove('hidden');
   document.body.style.overflow = 'hidden';
@@ -1320,7 +1342,11 @@ function renderPair() {
 
   const match = document.createElement('div');
   match.className = 'pair-match' + (info.exact ? ' exact' : '');
-  match.textContent = info.exact ? 'Exact copy · same file size and pixels' : 'Same photo · different file (converted or edited)';
+  const byName = pairs.reasons[pairs.i] === 'name';
+  const samePx = info.a.width && info.a.width * info.a.height === info.b[0].width * info.b[0].height;
+  match.textContent = info.exact ? 'Exact copy · same file size and pixels'
+    : byName ? (samePx ? 'Same name and picture size' : 'Same name, same day · maybe edited or resized')
+    : 'Same photo · different file (converted or edited)';
   const sides = document.createElement('div');
   sides.className = 'pair-sides';
   sides.append(pairSide(info.a, info.aLabel, info.cross), pairSide(info.b[0], info.bLabel, false));
@@ -1407,20 +1433,43 @@ async function browseComputer(comp) {
   } catch (e) { toast(e.message); } finally { busy(''); }
 }
 
-// Copies of the same photo on the phone and on the computer: same picture size and either the
-// same file size or the same capture time. Keep the phone copy; computer copies start selected.
+// Copies of the same photo on the phone and on the computer, found three ways:
+//   • same picture size and same file size (an exact copy),
+//   • same picture size and same capture time (converted, e.g. HEIC → JPEG),
+//   • same file name (ignoring the extension and endings like " (1)", " copy", "-edited") plus the
+//     same picture size or the same day, since camera names like IMG_1234 repeat over the years.
+const GENERIC_NAMES = new Set(['image', 'photo', 'img', 'picture', 'untitled', 'download', 'screenshot', 'video', 'scan']);
+function baseName(n) {
+  if (!n) return '';
+  let b = n.toLowerCase().replace(/\.[a-z0-9]{2,5}$/, '');
+  for (let i = 0; i < 2; i++) b = b.replace(/(\s*\(\d+\)|\s+copy(\s+\d+)?|\s*-\s*copy|[-_ ]edited|[-_ ]edit)$/, '').trim();
+  return b.length >= 4 && !GENERIC_NAMES.has(b) ? b : '';
+}
+
+async function phoneFileNames() {
+  if (!IOS || photos.every((p) => p.name)) return;   // Android lists names with the photos
+  busy('Reading photo names…');
+  try {
+    const { names } = await Lib.getFileNames();
+    photos.forEach((p) => { if (names[p.id]) p.name = names[p.id]; });
+  } catch { /* match without names */ }
+}
+
 async function findComputerCopies(comp) {
   $('pcSheet').classList.add('hidden');
   busy(`Comparing your phone with ${comp.name}…`);
   try {
+    await phoneFileNames();
+    busy(`Comparing your phone with ${comp.name}…`);
     const remote = await loadComputerItems(comp);
     const dims = (p) => `${p.kind}|${Math.min(p.width, p.height)}x${Math.max(p.width, p.height)}`;
-    const phoneByDims = new Map();
+    const phoneByDims = new Map(), phoneByName = new Map();
+    const add = (map, k, p) => { if (!map.has(k)) map.set(k, []); map.get(k).push(p); };
     for (const p of photos) {
-      if (p.status === 'trash' || !p.width) continue;
-      const k = dims(p);
-      if (!phoneByDims.has(k)) phoneByDims.set(k, []);
-      phoneByDims.get(k).push(p);
+      if (p.status === 'trash') continue;
+      if (p.width) add(phoneByDims, dims(p), p);
+      const n = baseName(p.name);
+      if (n) add(phoneByName, `${p.kind}|${n}`, p);
     }
     // Same capture time. Photos without a time zone in their EXIF get read in different zones by the
     // phone and the computer, so a whole number of quarter-hours apart (up to 14 h) also counts.
@@ -1430,28 +1479,35 @@ async function findComputerCopies(comp) {
       return dt < 2000 || (dt <= 14 * 3600000 && (q < 2000 || q > 898000));
     };
     const same = (a, b) => (a.size && b.size && a.size === b.size) || sameTime(a, b);
+    const sameDay = (a, b) => a.taken && b.taken && Math.abs(a.taken - b.taken) <= 26 * 3600000;
+    const nameOk = (a, b) => (a.width && b.width && dims(a) === dims(b)) || sameDay(a, b);
     const groups = new Map();   // phone id (or first computer id) -> ids
+    const reasons = new Map();  // same key -> 'file' | 'name'
     const used = new Set();
+    const join = (key, id, why) => {
+      if (!groups.has(key)) { groups.set(key, [key]); reasons.set(key, why); }
+      groups.get(key).push(id);
+      used.add(id);
+    };
     for (const r of remote) {
-      if (!r.width) continue;
-      const match = (phoneByDims.get(dims(r)) || []).find((p) => same(p, r));
-      if (match) {
-        if (!groups.has(match.id)) groups.set(match.id, [match.id]);
-        groups.get(match.id).push(r.id);
-        used.add(r.id);
-      }
+      let match = r.width ? (phoneByDims.get(dims(r)) || []).find((p) => same(p, r)) : null;
+      if (match) { join(match.id, r.id, 'file'); continue; }
+      const n = baseName(r.name);
+      match = n ? (phoneByName.get(`${r.kind}|${n}`) || []).find((p) => nameOk(p, r)) : null;
+      if (match) join(match.id, r.id, 'name');
     }
-    // copies within the computer itself (same size, picture size and time)
+    // copies within the computer itself: same file and picture size, or same name and picture size
     const seen = new Map();
     for (const r of remote) {
-      if (used.has(r.id) || !r.size) continue;
-      const k = `${dims(r)}|${r.size}`;
-      if (seen.has(k)) { const g = seen.get(k); if (!groups.has(g)) groups.set(g, [g]); groups.get(g).push(r.id); }
-      else seen.set(k, r.id);
+      if (used.has(r.id)) continue;
+      const keys = [r.size && r.width ? `f|${dims(r)}|${r.size}` : '', baseName(r.name) && r.width ? `n|${dims(r)}|${baseName(r.name)}` : ''].filter(Boolean);
+      const hit = keys.map((k) => seen.get(k)).find(Boolean);
+      if (hit) { join(hit, r.id, hit === seen.get(keys[0]) && keys[0].startsWith('f|') ? 'file' : 'name'); continue; }
+      keys.forEach((k) => seen.set(k, r.id));
     }
     const list = [...groups.values()];
     if (!list.length) { toast(`No copies found between this phone and ${comp.name} 🎉`); return; }
-    openPairs(comp, list);
+    openPairs(comp, list, list.map((g) => reasons.get(g[0])));
   } catch (e) { toast(e.message); } finally { busy(''); }
 }
 
