@@ -20,6 +20,7 @@ One codebase (`www/`) ships two ways:
 - **Share** selected photos in original quality (Share, or one .zip that chat apps send untouched as a document; iPhone can convert HEIC to JPEG). Copies are temporary and deleted right after.
 - **Similar photos** (button in the full-size view) and **Find duplicates** (extra copies pre-selected for deleting). Uses an index built on the phone: Apple Vision image fingerprints on iPhone, a small shape/colour fingerprint on Android.
 - **People (beta):** real face recognition on the phone. SFace (OpenCV model zoo) turns each aligned face into 128 numbers; faces are grouped by cosine similarity. Android: YuNet finds faces, both run with ONNX Runtime. iPhone: Apple Vision finds faces, SFace runs as Core ML (see `tools/README.md` for the conversion).
+- **Your computers:** pair the phone with a Mac or Windows PC on the same Wi-Fi to browse the computer's photos and remove copies that are on both. The computer runs a small companion app: [companion-mac](companion-mac/README.md) (menu bar app; folders plus the Photos library) or [companion-windows](companion-windows/README.md) (Node.js; folders, Recycle Bin). Photos stay on your home network; the phone pins each computer's certificate.
 - **Zoom:** pinch the grid to change photos per row; pinch a swipe card to zoom in place; the full-size view zooms to the photo's real pixels.
 - Daily goal (default 100) with progress ring and streak.
 - Reminder (apps): every day, or only on days you take lots of photos (you pick how many and what time). On iPhone the busy-day check uses Background App Refresh, so iOS decides exactly when it runs.
@@ -34,6 +35,9 @@ www/            the app (HTML/CSS/JS) — used by the website AND the native app
 ios/            Xcode project (Capacitor). Native code: ios/App/App/PhotoLibraryPlugin.swift
 android/        Android Studio project. Native code: android/app/src/main/java/.../PhotoLibraryPlugin.java
 assets/         source icon used to generate app icons/splash
+companion-mac/      Mac companion (Swift menu bar app) for the Your computers feature
+companion-windows/  Windows companion (Node.js), same protocol
+tools/          SFace → Core ML conversion
 ```
 
 ## Install on your iPhone
