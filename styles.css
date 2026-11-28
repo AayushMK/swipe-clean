@@ -474,3 +474,80 @@ html, body, button, .cell, .card { touch-action: manipulation; }
 .tool-btn.hidden { display: none; }
 .pc-pick { flex-direction: column; }
 .pc-pick button { width: 100%; }
+
+/* ---------- Identical copies (two devices) ---------- */
+.pairs .round.undo.hidden { display: none; }
+.ghost { background: none; border: 1px solid var(--line); color: var(--text); font-weight: 600; border-radius: 14px; padding: 12px 14px; font-size: 14px; }
+.pair-actions .primary.wide, .pair-actions .ghost.wide { grid-column: 1 / -1; }
+.spinner.small { width: 22px; height: 22px; border-width: 2.5px; margin: 0; }
+
+.cx-screen { flex: 1; display: flex; flex-direction: column; gap: 18px; padding: 8px 2px 0; overflow-y: auto; }
+.cx-bridge { display: grid; grid-template-columns: 1fr 64px 1fr; align-items: center; gap: 6px; }
+.cx-slot { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 18px 8px 14px; border-radius: 20px;
+  background: var(--panel); border: 1.5px solid var(--line); color: var(--text); min-width: 0; transition: border-color .2s, background .2s; }
+.cx-slot svg, .cx-row svg, .cx-side-head svg, .cx-plan svg { width: 30px; height: 30px; fill: none; stroke: var(--tint); stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; flex: none; }
+.cx-slot b { font-size: 14px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cx-slot.on { border-color: var(--tint); background: color-mix(in srgb, var(--tint) 12%, var(--panel)); }
+.cx-line { height: 4px; border-radius: 4px; background: repeating-linear-gradient(90deg, var(--line) 0 6px, transparent 6px 11px); position: relative; overflow: hidden; }
+.cx-line i { position: absolute; inset: 0 auto 0 0; background: linear-gradient(90deg, var(--accent), var(--keep)); border-radius: 4px; transition: width .35s ease; }
+.cx-bridge.busy .cx-line { background: var(--panel-2); }
+
+.cx-lede { margin: 0; color: var(--muted); font-size: 15px; line-height: 1.5; }
+.cx-label { margin: 4px 0 -8px; font-size: 13px; color: var(--muted); }
+.cx-list { display: grid; gap: 8px; }
+.cx-row { display: flex; align-items: center; gap: 14px; padding: 12px 14px; border-radius: 16px; background: var(--panel); border: 1px solid var(--line); text-align: left; color: var(--text); }
+.cx-row span { display: grid; min-width: 0; }
+.cx-row b { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cx-row small { color: var(--muted); font-size: 13px; }
+.cx-row.used { border-color: color-mix(in srgb, var(--tint) 55%, var(--line)); }
+
+.cx-steps { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 14px; counter-reset: step; }
+.cx-steps li { counter-increment: step; display: grid; grid-template-columns: 28px 1fr; column-gap: 12px; color: var(--muted); font-size: 15px; }
+.cx-steps li::before { content: counter(step); grid-row: span 2; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center;
+  font-size: 13px; font-weight: 700; background: var(--panel-2); color: var(--muted); }
+.cx-steps li.now { color: var(--text); }
+.cx-steps li.now::before { background: var(--accent); color: #fff; }
+.cx-steps li.done::before { content: '✓'; background: rgba(46,229,157,.16); color: var(--keep); }
+.cx-steps small { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; margin-top: 2px; }
+
+.cx-result { margin: 4px 0 0; font-size: 19px; line-height: 1.4; color: var(--text); }
+.cx-result b { color: var(--keep); }
+.cx-note { margin: 0; padding: 12px 14px; border-radius: 14px; background: var(--panel); color: var(--muted); font-size: 13px; line-height: 1.5; }
+
+/* the compare card */
+.cx-card { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; opacity: 0; transform: translateX(18px);
+  transition: opacity .2s ease, transform .24s cubic-bezier(.2,.8,.2,1); }
+.cx-card.in { opacity: 1; transform: none; }
+.cx-card.out { opacity: 0; transform: translateX(-18px); }
+.cx-match { align-self: center; margin: 0; font-size: 12px; font-weight: 700; padding: 5px 12px; border-radius: 999px;
+  background: rgba(46,229,157,.14); color: var(--keep); font-variant-numeric: tabular-nums; }
+.cx-sides { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.cx-side { position: relative; min-height: 0; display: flex; flex-direction: column; border-radius: 20px; overflow: hidden;
+  background: var(--panel); border: 2px solid color-mix(in srgb, var(--tint) 40%, transparent); transition: opacity .22s, transform .22s, border-color .2s; }
+.cx-side-head { display: flex; align-items: center; gap: 7px; padding: 9px 10px; font-size: 13px; min-width: 0; }
+.cx-side-head svg { width: 18px; height: 18px; }
+.cx-side-head b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cx-media { position: relative; flex: 1; min-height: 0; background: #000; display: grid; place-items: center; }
+.cx-media img, .cx-media video { width: 100%; height: 100%; object-fit: contain; display: block; }
+.cx-play { position: absolute; width: 58px; height: 58px; border-radius: 50%; background: rgba(0,0,0,.55); backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px); display: grid; place-items: center; border: 1px solid rgba(255,255,255,.25); }
+.cx-play svg { width: 26px; height: 26px; fill: #fff; margin-left: 3px; }
+.cx-meta { display: grid; gap: 2px; padding: 9px 10px 11px; font-size: 12px; color: var(--muted); }
+.cx-meta b { color: var(--text); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cx-meta .more { color: var(--tint); }
+.cx-side.staying { border-color: var(--keep); }
+.cx-side.going { opacity: .35; transform: scale(.96); border-color: var(--trash); }
+
+.pair-actions button.keep-one { color: var(--text); border-color: color-mix(in srgb, var(--tint) 60%, var(--line)); background: color-mix(in srgb, var(--tint) 10%, var(--panel)); }
+
+.cx-plan { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.cx-plan li { display: flex; gap: 14px; align-items: center; padding: 14px; border-radius: 16px; background: var(--panel); }
+.cx-plan li span { display: grid; gap: 2px; color: var(--muted); font-size: 14px; line-height: 1.45; }
+.cx-plan li b { color: var(--text); font-size: 15px; }
+.cx-plan li.kept { padding-left: 58px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .cx-card, .cx-side, .cx-line i { transition: none; }
+}
+.pair-actions button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.pair-actions button.ghost { background: none; }

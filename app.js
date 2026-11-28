@@ -182,7 +182,7 @@ async function loadThumb(p) {
 }
 
 async function loadFull(p) {
-  if (p.remote) return isVideo(p) ? remoteImage(p, 1024) : remoteImage(p, 2048);
+  if (p.remote) return isVideo(p) ? remoteVideo(p) : remoteImage(p, 2048);
   if (NATIVE) {
     if (isVideo(p)) {
       try {
@@ -1215,13 +1215,35 @@ function remoteImage(p, size) {
   return remoteImgCache.get(key);
 }
 
+// A computer's video, downloaded to a temporary file on the phone so it can play (only while the
+// app is open; cleared on the next launch). Formats the phone can't play are reported, not tried.
+const remoteVideoCache = new Map();
+const PLAYABLE = new Set(['mov', 'mp4', 'm4v', '3gp']);
+function remoteVideo(p) {
+  if (!remoteVideoCache.has(p.id)) {
+    const comp = p.remote.comp;
+    const ext = (p.name?.split('.').pop() || 'mov').toLowerCase();
+    remoteVideoCache.set(p.id, (async () => {
+      if (!PLAYABLE.has(ext)) { toast(`This phone can't play .${ext} videos`); return null; }
+      await pcReachable(comp);
+      const r = await Lib.computerRequest({ host: comp.host, port: comp.port, path: `/file?id=${encodeURIComponent(p.remote.itemId)}`,
+        method: 'GET', token: comp.token, pin: comp.fp, timeout: 600, saveExt: ext });
+      if (r.status === 404) { toast(`Update Swipe Clean Companion on ${comp.name} to play its videos here`); return null; }
+      if (r.status !== 200 || !r.path) throw new Error(`status ${r.status}`);
+      return Cap.convertFileSrc(r.path);
+    })().catch(() => { remoteVideoCache.delete(p.id); toast(`Couldn't load this video from ${comp.name}`); return null; })
+      .then((u) => { if (!u) remoteVideoCache.delete(p.id); return u; }));
+  }
+  return remoteVideoCache.get(p.id);
+}
+
 async function loadComputerItems(comp) {
   // A big Photos library can take a while to list the first time.
   const { items } = await pcCall(comp, '/items', { timeout: 120 });
   for (const id of [...remoteItems.keys()]) if (id.startsWith(`r:${comp.id}:`)) remoteItems.delete(id);
   for (const it of items) {
     const id = `r:${comp.id}:${it.id}`;
-    remoteItems.set(id, { id, remote: { comp, itemId: it.id, source: it.source }, name: it.name, size: it.size, taken: it.taken,
+    remoteItems.set(id, { id, remote: { comp, itemId: it.id, source: it.source }, name: it.name, size: it.size, taken: it.taken, synced: it.synced,
       width: it.width, height: it.height, kind: it.kind, duration: it.duration, status: 'remote' });
   }
   return [...remoteItems.values()].filter((p) => p.remote.comp === comp);
@@ -1249,180 +1271,396 @@ async function applyPcMarked(comp) {
   render();
 }
 
-/* ---------- Copies on the phone and a computer, one pair at a time ----------
-   Each group is [phone photo, ...its copies on the computer], or [computer copy, ...more copies]
-   for copies within the computer. You pick what stays; nothing is deleted until you tap Apply.
-   Phone photos go to Deleted (restorable), computer files to its Trash / Recycle Bin. */
+/* ---------- Identical copies between two devices ----------
+   Finds files that are byte-for-byte the same on two devices (this phone, a Mac, a PC), whatever
+   their names. Comparing every photo with every other would be slow, and isn't needed: identical
+   files always have the same size, so files are first grouped by size, and only files whose size
+   also appears on the other device are read and fingerprinted (SHA-256). Equal fingerprints mean
+   identical files. Photos that are the same iCloud Photos item on both devices aren't copies
+   (deleting one deletes both), so they're left out.
+   You decide one pair at a time; nothing is deleted until Apply. Phone photos go to Deleted
+   (restorable), computer files to that computer's Trash / Recycle Bin. */
 
-const pairs = { comp: null, groups: [], reasons: [], i: 0, choices: [] };
-const anyItem = (id) => remoteItems.get(id) || photos.find((x) => x.id === id);
-
-function pairInfo(g) {
-  const a = anyItem(g[0]);
-  const b = g.slice(1).map(anyItem).filter(Boolean);
-  const cross = a && !a.remote;
-  const name = pairs.comp.name;
-  return {
-    a, b, cross,
-    aLabel: cross ? 'This phone' : `${name} · copy 1`,
-    bLabel: cross ? (b.length > 1 ? `${name} · ${b.length} copies` : name) : (b.length > 1 ? `${name} · copies 2–${b.length + 1}` : `${name} · copy 2`),
-    keepA: cross ? 'Keep on phone only' : 'Keep copy 1 only',
-    keepB: cross ? `Keep on ${name} only` : (b.length > 1 ? 'Keep the other copies' : 'Keep copy 2 only'),
-    exact: !!(a && b[0] && a.size && a.size === b[0].size && a.width === b[0].width && a.height === b[0].height),
-  };
+const GLYPHS = {
+  phone: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg>',
+  mac: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></svg>',
+  windows: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M9 20h6M12 16v4"/></svg>',
+};
+const TINTS = ['#4cc9f0', '#ffb547', '#ff8fab', '#7ee081'];
+const PHONE_DEV = { key: 'phone', name: 'This phone', phone: true, glyph: GLYPHS.phone, tint: '#8b7bff' };
+function allDevices() {
+  return [...(NATIVE ? [PHONE_DEV] : []),
+    ...computers.map((c, i) => ({ key: c.id, name: c.name, comp: c, glyph: c.platform === 'windows' ? GLYPHS.windows : GLYPHS.mac, tint: TINTS[i % TINTS.length] }))];
 }
+const lc = (d) => (d.phone ? 'this phone' : d.name);   // the device's name inside a sentence
+const devChip = (d) => `<span class="cx-dev" style="--tint:${d.tint}">${d.glyph}<b>${esc(d.name)}</b></span>`;
 
-// What a choice deletes: 'a' keeps side A only, 'b' keeps side B only, 'both', 'none'.
-function pairDeletes(g, choice) {
-  const { a, b } = pairInfo(g);
-  if (choice === 'a') return b;
-  if (choice === 'b') return [a];
-  if (choice === 'none') return [a, ...b];
-  return [];
-}
+const cx = { a: null, b: null, slot: 'b', groups: [], i: 0, choices: [], skipped: 0, stop: false, screen: '' };
 
-function openPairs(comp, groups, reasons = []) {
-  Object.assign(pairs, { comp, groups, reasons, i: 0, choices: [] });
-  $('pairsTitle').textContent = `This phone and ${comp.name}`;
+function openCopies(comp = null) {
+  $('pcSheet').classList.add('hidden');
+  const devs = allDevices();
+  if (devs.length < 2) { toast('Pair a computer first: tap Your computer, then connect.'); return; }
+  cx.a = devs[0];
+  cx.b = (comp && devs.find((d) => d.comp === comp)) || devs[1];
+  cx.slot = 'b';
   $('pairs').classList.remove('hidden');
   document.body.style.overflow = 'hidden';
   history.pushState({ pairs: true }, '');
-  renderPair();
+  cxPick();
 }
 
 function closePairs(fromPop = false, { ask = true } = {}) {
   if ($('pairs').classList.contains('hidden')) return;
-  const decided = pairs.choices.filter((c) => c !== 'both').length;
-  if (ask && decided && pairs.i < pairs.groups.length
-      && confirm(`Apply what you chose for ${plural(pairs.choices.length, 'pair')} so far?\n\nCancel throws those choices away.`)) {
-    applyPairs();
+  cx.stop = true;
+  const decided = cx.choices.filter((c) => c !== 'both').length;
+  if (ask && cx.screen === 'deck' && decided
+      && confirm(`Apply what you chose for ${plural(cx.choices.length, 'pair')} so far?\n\nCancel leaves everything as it is.`)) {
+    cxApply();
     return;
   }
   $('pairs').classList.add('hidden');
   $('pairStage').textContent = '';
+  $('pairActions').textContent = '';
+  stopPairVideos();
   document.body.style.overflow = '';
   if (!fromPop && history.state?.pairs) history.back();
   render();
 }
 
-function pairSide(p, label, isPhone) {
-  const side = document.createElement('div');
-  side.className = 'pair-side';
-  const pic = document.createElement('button');
-  pic.type = 'button'; pic.className = 'pic'; pic.setAttribute('aria-label', `See ${label} full size`);
+function cxHead(title, sub = '', undo = false) {
+  $('pairsTitle').textContent = title;
+  $('pairsLeft').textContent = sub;
+  $('pairsUndo').classList.toggle('hidden', !undo);
+  $('pairsUndo').disabled = !cx.choices.length;
+}
+
+function cxBridge(progress = null) {
+  const line = progress == null ? '' : `<i style="width:${Math.round(progress * 100)}%"></i>`;
+  return `<div class="cx-bridge${progress == null ? '' : ' busy'}">
+    <button type="button" class="cx-slot${cx.screen === 'pick' && cx.slot === 'a' ? ' on' : ''}" data-slot="a" style="--tint:${cx.a.tint}">${cx.a.glyph}<b>${esc(cx.a.name)}</b></button>
+    <div class="cx-line">${line}</div>
+    <button type="button" class="cx-slot${cx.screen === 'pick' && cx.slot === 'b' ? ' on' : ''}" data-slot="b" style="--tint:${cx.b.tint}">${cx.b.glyph}<b>${esc(cx.b.name)}</b></button>
+  </div>`;
+}
+
+// 1. Pick the two devices.
+function cxPick() {
+  cx.screen = 'pick';
+  cx.choices = [];
+  cxHead('Find identical copies');
+  const devs = allDevices();
+  const stage = $('pairStage');
+  stage.innerHTML = `<div class="cx-screen">${cxBridge()}
+    <p class="cx-lede">Finds files that are exactly the same on both, even if their names differ. You choose what happens to each one, and nothing is deleted until you apply.</p>
+    <p class="cx-label">${cx.slot === 'a' ? 'Left side' : 'Right side'}: pick a device</p>
+    <div class="cx-list">${devs.map((d) => `<button type="button" class="cx-row${[cx.a.key, cx.b.key].includes(d.key) ? ' used' : ''}" data-key="${esc(d.key)}" style="--tint:${d.tint}">${d.glyph}<span><b>${esc(d.name)}</b><small>${d.phone ? 'Photos and videos on this phone' : (d.comp.platform === 'windows' ? 'Windows PC' : 'Mac')}</small></span></button>`).join('')}</div>
+  </div>`;
+  stage.querySelectorAll('.cx-slot').forEach((b) => (b.onclick = () => { cx.slot = b.dataset.slot; cxPick(); }));
+  stage.querySelectorAll('.cx-row').forEach((b) => (b.onclick = () => {
+    const d = devs.find((x) => x.key === b.dataset.key);
+    const other = cx.slot === 'a' ? 'b' : 'a';
+    if (cx[other].key === d.key) cx[other] = cx[cx.slot];   // picked the other side's device: swap
+    cx[cx.slot] = d;
+    cx.slot = other;
+    cxPick();
+  }));
+  const actions = $('pairActions');
+  actions.innerHTML = '<button type="button" class="primary wide" id="cxGo">Find identical copies</button>';
+  $('cxGo').onclick = cxSearch;
+}
+
+// 2. Search, with progress.
+function cxProgress(step, frac, detail) {
+  const steps = [`Listing photos on ${lc(cx.a)} and ${lc(cx.b)}`, 'Matching file sizes', 'Comparing the files'];
+  $('pairStage').innerHTML = `<div class="cx-screen">${cxBridge(frac)}
+    <ol class="cx-steps">${steps.map((t, k) => `<li class="${k < step ? 'done' : k === step ? 'now' : ''}"><span>${esc(t)}</span>${k === step && detail ? `<small>${esc(detail)}</small>` : ''}</li>`).join('')}</ol>
+  </div>`;
+}
+
+async function phoneFileInfo() {
+  if (!IOS) { photos.forEach((p) => { p.osize = p.size; }); return; }
+  if (photos.every((p) => p.osize != null)) return;
+  const { names, sizes } = await Lib.getFileNames();
+  photos.forEach((p) => { if (names[p.id]) p.name = names[p.id]; if (sizes[p.id] != null) p.osize = sizes[p.id]; });
+}
+
+async function cxList(dev) {
+  if (dev.phone) {
+    await phoneFileInfo();
+    return { items: photos.filter((p) => p.status !== 'trash'), skipped: 0 };
+  }
+  const all = await loadComputerItems(dev.comp);
+  const items = all.filter((r) => r.synced !== 'icloud');
+  return { items, skipped: all.length - items.length };
+}
+const cxSize = (p) => (p.remote ? p.size : p.osize ?? p.size) || 0;
+
+// Fingerprints for some of a device's items; calls tick(n) as files are done.
+async function cxHash(dev, list, tick) {
+  const hashes = {}, cloud = {};
+  if (!list.length) return { hashes, cloud };
+  if (dev.phone) {
+    const sub = await Lib.addListener('hashProgress', (e) => tick(e.done));
+    try {
+      const r = await Lib.hashItems({ ids: list.map((p) => p.id) });
+      Object.assign(hashes, r.hashes);
+      if (IOS) Object.assign(cloud, (await Lib.cloudIds({ ids: Object.keys(r.hashes) }).catch(() => ({ cloud: {} }))).cloud);
+    } finally { sub.remove(); }
+    return { hashes, cloud };
+  }
+  const byItem = new Map(list.map((p) => [p.remote.itemId, p.id]));
+  const ids = [...byItem.keys()];
+  for (let k = 0; k < ids.length && !cx.stop; k += 20) {
+    const part = ids.slice(k, k + 20);
+    const r = await pcCall(dev.comp, '/hash', { method: 'POST', body: { ids: part }, timeout: 600 });
+    Object.entries(r.hashes || {}).forEach(([id, h]) => { hashes[byItem.get(id)] = h; });
+    Object.entries(r.cloud || {}).forEach(([id, c]) => { cloud[byItem.get(id)] = c; });
+    tick(k + part.length);
+  }
+  return { hashes, cloud };
+}
+
+async function cxSearch() {
+  cx.screen = 'search';
+  cx.stop = false;
+  cxHead('Looking for copies');
+  $('pairActions').innerHTML = '<button type="button" class="ghost wide" id="cxStop">Stop</button>';
+  $('cxStop').onclick = () => { cx.stop = true; cxPick(); };
+  try {
+    cxProgress(0, 0.05);
+    const [A, B] = await Promise.all([cxList(cx.a), cxList(cx.b)]);
+    if (cx.stop) return;
+    cx.skipped = A.skipped + B.skipped;
+
+    cxProgress(1, 0.15);
+    const bySize = new Map();
+    const put = (side, p) => {
+      const n = cxSize(p);
+      if (!n) return;
+      const k = `${p.kind}|${n}`;
+      if (!bySize.has(k)) bySize.set(k, { a: [], b: [] });
+      bySize.get(k)[side].push(p);
+    };
+    A.items.forEach((p) => put('a', p));
+    B.items.forEach((p) => put('b', p));
+    const cand = [...bySize.values()].filter((g) => g.a.length && g.b.length);
+    const ca = cand.flatMap((g) => g.a), cb = cand.flatMap((g) => g.b);
+    const total = ca.length + cb.length;
+
+    let doneA = 0, doneB = 0;
+    const tick = () => cxProgress(2, 0.2 + 0.8 * ((doneA + doneB) / Math.max(1, total)),
+      `${doneA + doneB} of ${total} files that could be copies`);
+    tick();
+    const [ha, hb] = await Promise.all([
+      cxHash(cx.a, ca, (n) => { doneA = n; tick(); }),
+      cxHash(cx.b, cb, (n) => { doneB = n; tick(); }),
+    ]);
+    if (cx.stop) return;
+
+    const byHash = new Map();
+    const add = (side, p, h) => { if (!byHash.has(h)) byHash.set(h, { a: [], b: [], hash: h }); byHash.get(h)[side].push(p); };
+    ca.forEach((p) => { const h = ha.hashes[p.id]; if (h) add('a', p, h); });
+    cb.forEach((p) => { const h = hb.hashes[p.id]; if (h) add('b', p, h); });
+    let synced = 0;
+    cx.groups = [...byHash.values()].filter((g) => {
+      if (!g.a.length || !g.b.length) return false;
+      const cl = new Set(g.a.map((p) => ha.cloud[p.id]).filter(Boolean));
+      if (g.b.some((p) => cl.has(hb.cloud[p.id]))) { synced++; return false; }   // one iCloud photo, not two
+      return true;
+    }).sort((x, y) => (y.a[0].taken || 0) - (x.a[0].taken || 0));
+    cx.synced = synced;
+    cx.missing = total - Object.keys(ha.hashes).length - Object.keys(hb.hashes).length;
+    cxSummary();
+  } catch (e) {
+    if (cx.stop) return;
+    toast(e.message);
+    cxPick();
+  }
+}
+
+// 3. What was found.
+function cxSummary() {
+  cx.screen = 'summary';
+  cx.i = 0; cx.choices = [];
+  const n = cx.groups.length;
+  const bytes = cx.groups.reduce((s, g) => s + cxSize(g.a[0]), 0);
+  cxHead('Identical copies');
+  const notes = [];
+  if (cx.synced) notes.push(`${plural(cx.synced, 'photo')} ${cx.synced === 1 ? 'is' : 'are'} the same iCloud Photos item on both devices. That's one photo synced, not two copies, so ${cx.synced === 1 ? 'it was' : 'they were'} left out: deleting it on one device would delete it on both.`);
+  if (cx.skipped) notes.push(`${plural(cx.skipped, 'file')} in an iCloud Photos folder on a PC ${cx.skipped === 1 ? 'was' : 'were'} skipped for the same reason.`);
+  if (cx.missing > 0) notes.push(`${plural(cx.missing, 'file')} couldn't be read, so ${cx.missing === 1 ? 'it' : 'they'} weren't compared.`);
+  $('pairStage').innerHTML = `<div class="cx-screen">${cxBridge(n ? 1 : null)}
+    ${n ? `<p class="cx-result"><b>${n} ${n === 1 ? 'file is' : 'files are'}</b> on both, byte for byte. One set of copies takes ${fmtBytes(bytes)}.</p>`
+        : `<p class="cx-result"><b>No identical copies.</b> Nothing on ${esc(lc(cx.a))} is also on ${esc(lc(cx.b))}.</p>`}
+    ${notes.map((t) => `<p class="cx-note">${esc(t)}</p>`).join('')}
+  </div>`;
+  const actions = $('pairActions');
+  if (!n) {
+    actions.innerHTML = '<button type="button" class="primary wide" id="cxAgain">Compare other devices</button>';
+    $('cxAgain').onclick = cxPick;
+    return;
+  }
+  actions.innerHTML = `<button type="button" class="primary wide" id="cxOne">Go through them one by one</button>
+    <button type="button" class="ghost" id="cxAllA">Keep all on ${esc(lc(cx.a))}</button>
+    <button type="button" class="ghost" id="cxAllB">Keep all on ${esc(lc(cx.b))}</button>`;
+  $('cxOne').onclick = () => { cx.screen = 'deck'; cxDeck(); };
+  $('cxAllA').onclick = () => { cx.choices = cx.groups.map(() => 'a'); cx.i = n; cxDone(); };
+  $('cxAllB').onclick = () => { cx.choices = cx.groups.map(() => 'b'); cx.i = n; cxDone(); };
+}
+
+// 4. One pair at a time.
+function stopPairVideos() { $('pairStage').querySelectorAll('video').forEach((v) => { v.pause(); v.removeAttribute('src'); v.load?.(); }); }
+
+function cxMedia(p) {
+  const box = document.createElement('div');
+  box.className = 'cx-media';
   const img = document.createElement('img');
   img.alt = ''; img.draggable = false;
   const quick = thumbUrlNow(p);
   if (quick) img.src = quick;
-  Promise.resolve(loadFull(p)).then((u) => { if (u && img.isConnected !== false) img.src = u; });
-  pic.append(img);
-  pic.onclick = () => openViewer(p, { readOnly: true });
-  const who = document.createElement('span');
-  who.className = 'who' + (isPhone ? ' phone' : '');
-  who.textContent = label;
-  const meta = document.createElement('div');
-  meta.className = 'meta';
-  const px = p.width ? `${p.width} × ${p.height}` : '';
-  meta.innerHTML = [fmtDate(p.taken), [px, fmtBytes(p.size)].filter(Boolean).join(' · '), p.name || '']
-    .filter(Boolean).map((t) => esc(t)).join('<br>');
-  side.append(pic, who, meta);
-  return side;
-}
-
-function renderPair() {
-  const stage = $('pairStage'), actions = $('pairActions');
-  stage.textContent = ''; actions.textContent = '';
-  $('pairsUndo').disabled = pairs.choices.length === 0;
-  const total = pairs.groups.length;
-  if (pairs.i >= total) { renderPairsDone(); return; }
-  $('pairsLeft').textContent = `${pairs.i + 1} of ${total}`;
-  const g = pairs.groups[pairs.i];
-  const info = pairInfo(g);
-  if (!info.a || !info.b.length) { pairs.choices.push('both'); pairs.i++; renderPair(); return; }
-
-  const match = document.createElement('div');
-  match.className = 'pair-match' + (info.exact ? ' exact' : '');
-  const byName = pairs.reasons[pairs.i] === 'name';
-  const samePx = info.a.width && info.a.width * info.a.height === info.b[0].width * info.b[0].height;
-  match.textContent = info.exact ? 'Exact copy · same file size and pixels'
-    : byName ? (samePx ? 'Same name and picture size' : 'Same name, same day · maybe edited or resized')
-    : 'Same photo · different file (converted or edited)';
-  const sides = document.createElement('div');
-  sides.className = 'pair-sides';
-  sides.append(pairSide(info.a, info.aLabel, info.cross), pairSide(info.b[0], info.bLabel, false));
-  stage.append(match, sides);
-
-  const btn = (label, cls, choice) => {
-    const b = document.createElement('button');
-    b.type = 'button'; b.className = cls; b.textContent = label;
-    b.onclick = () => choosePair(choice);
-    actions.append(b);
-  };
-  btn(info.keepA, 'keep-one', 'a');
-  btn(info.keepB, 'keep-one', 'b');
-  btn('Keep both', 'both', 'both');
-  btn(info.b.length > 1 ? 'Delete all' : 'Delete both', 'none', 'none');
-  const left = total - pairs.i;
-  if (left > 1) {
-    const all = document.createElement('button');
-    all.type = 'button'; all.className = 'all wide';
-    all.textContent = info.cross ? `Keep only the phone copy for all ${left} left` : `Keep only copy 1 for all ${left} left`;
-    all.onclick = () => { while (pairs.i < total) { pairs.choices.push('a'); pairs.i++; } renderPair(); };
-    actions.append(all);
+  box.append(img);
+  if (isVideo(p)) {
+    Promise.resolve(p.remote ? remoteImage(p, 720) : loadThumb(p)).then((u) => { if (u) img.src = u; });
+    const play = document.createElement('button');
+    play.type = 'button'; play.className = 'cx-play';
+    play.setAttribute('aria-label', 'Play video');
+    play.innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg>';
+    play.onclick = async () => {
+      play.classList.add('loading');
+      play.innerHTML = '<span class="spinner small"></span>';
+      const u = await loadFull(p);
+      if (!u || !box.isConnected) { play.classList.remove('loading'); play.innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg>'; return; }
+      const v = document.createElement('video');
+      v.src = u; v.controls = true; v.playsInline = true; v.autoplay = true;
+      v.setAttribute('playsinline', '');
+      v.addEventListener('play', () => $('pairStage').querySelectorAll('video').forEach((o) => { if (o !== v) o.pause(); }));
+      box.replaceChildren(v);
+      v.play().catch(() => {});
+    };
+    box.append(play);
+  } else {
+    Promise.resolve(loadFull(p)).then((u) => { if (u && img.isConnected) img.src = u; });
+    box.onclick = () => openViewer(p, { readOnly: true });
   }
+  return box;
 }
 
-function choosePair(choice) {
-  const sides = $('pairStage').querySelectorAll('.pair-side');
-  const going = { a: [false, true], b: [true, false], both: [false, false], none: [true, true] }[choice];
-  sides.forEach((el, k) => el.classList.add(going[k] ? 'going' : 'staying'));
-  if (navigator.vibrate) navigator.vibrate(8);
-  pairs.choices.push(choice);
-  pairs.i++;
-  setTimeout(renderPair, 260);
+function cxSide(dev, list, side) {
+  const p = list[0];
+  const el = document.createElement('div');
+  el.className = 'cx-side';
+  el.dataset.side = side;
+  el.style.setProperty('--tint', dev.tint);
+  const head = document.createElement('div');
+  head.className = 'cx-side-head';
+  head.innerHTML = `${dev.glyph}<b>${esc(dev.name)}</b>`;
+  const meta = document.createElement('div');
+  meta.className = 'cx-meta';
+  const px = p.width ? `${p.width} × ${p.height}` : '';
+  meta.innerHTML = `<b>${esc(p.name || (isVideo(p) ? 'Video' : 'Photo'))}</b><span>${esc([fmtDate(p.taken), px].filter(Boolean).join('  ·  '))}</span>${list.length > 1 ? `<span class="more">+${list.length - 1} more identical on ${esc(dev.name)}</span>` : ''}`;
+  el.append(head, cxMedia(p), meta);
+  return el;
+}
+
+function cxDeck() {
+  stopPairVideos();
+  const total = cx.groups.length;
+  if (cx.i >= total) { cxDone(); return; }
+  const g = cx.groups[cx.i];
+  cxHead('Identical copies', `${cx.i + 1} of ${total}`, true);
+  const card = document.createElement('div');
+  card.className = 'cx-card';
+  const match = document.createElement('p');
+  match.className = 'cx-match';
+  match.textContent = `Identical file · ${fmtBytes(cxSize(g.a[0]))}`;
+  const sides = document.createElement('div');
+  sides.className = 'cx-sides';
+  sides.append(cxSide(cx.a, g.a, 'a'), cxSide(cx.b, g.b, 'b'));
+  card.append(match, sides);
+  const stage = $('pairStage');
+  stage.replaceChildren(card);
+  requestAnimationFrame(() => card.classList.add('in'));
+
+  const actions = $('pairActions');
+  actions.innerHTML = `<button type="button" class="keep-one" data-c="a" style="--tint:${cx.a.tint}">Keep on ${esc(lc(cx.a))}</button>
+    <button type="button" class="keep-one" data-c="b" style="--tint:${cx.b.tint}">Keep on ${esc(lc(cx.b))}</button>
+    <button type="button" class="both" data-c="both">Keep both</button>
+    <button type="button" class="none" data-c="none">Delete both</button>`;
+  actions.querySelectorAll('button').forEach((b) => (b.onclick = () => cxChoose(b.dataset.c)));
+
+  // Get the next pair's pictures ready so it appears instantly.
+  const next = cx.groups[cx.i + 1];
+  if (next) [next.a[0], next.b[0]].forEach((p) => { if (!isVideo(p)) loadFull(p); });
+}
+
+let cxBusy = false;
+function cxChoose(choice) {
+  if (cxBusy) return;
+  cxBusy = true;
+  const going = { a: { a: false, b: true }, b: { a: true, b: false }, both: { a: false, b: false }, none: { a: true, b: true } }[choice];
+  $('pairStage').querySelectorAll('.cx-side').forEach((el) => el.classList.add(going[el.dataset.side] ? 'going' : 'staying'));
+  if (navigator.vibrate) navigator.vibrate(choice === 'none' ? 14 : 8);
+  cx.choices.push(choice);
+  cx.i++;
+  setTimeout(() => {
+    $('pairStage').querySelector('.cx-card')?.classList.add('out');
+    setTimeout(() => { cxBusy = false; cxDeck(); }, 160);
+  }, 260);
 }
 
 function undoPair() {
-  if (!pairs.choices.length) return;
-  pairs.choices.pop();
-  pairs.i = pairs.choices.length;
-  renderPair();
+  if (!cx.choices.length || cxBusy) return;
+  cx.choices.pop();
+  cx.i = cx.choices.length;
+  cx.screen = 'deck';
+  cxDeck();
 }
 
-function pairsPlan() {
-  const del = pairs.choices.flatMap((c, k) => pairDeletes(pairs.groups[k], c));
-  const phone = del.filter((p) => !p.remote), pc = del.filter((p) => p.remote);
-  const kept = pairs.choices.filter((c) => c === 'both').length;
-  return { del, phone, pc, kept };
+// 5. Check and apply.
+function cxPlan() {
+  const del = cx.choices.flatMap((c, k) => {
+    const g = cx.groups[k];
+    return c === 'a' ? g.b : c === 'b' ? g.a : c === 'none' ? [...g.a, ...g.b] : [];
+  });
+  return { del, phone: del.filter((p) => !p.remote), pc: del.filter((p) => p.remote), kept: cx.choices.filter((c) => c === 'both').length };
 }
 
-function renderPairsDone() {
-  const { del, phone, pc, kept } = pairsPlan();
-  const comp = pairs.comp;
-  $('pairsLeft').textContent = `All ${pairs.groups.length} checked`;
+function cxDone() {
+  cx.screen = 'done';
+  stopPairVideos();
+  cxHead('Ready to apply', `All ${cx.groups.length} checked`, true);
+  const { del, phone, pc, kept } = cxPlan();
+  const byDev = new Map();
+  pc.forEach((p) => { const k = p.remote.comp.id; byDev.set(k, [...(byDev.get(k) || []), p]); });
   const lines = [];
-  if (phone.length) lines.push(`${itemWord(phone.length, phone)} to Deleted on this phone (you can restore ${phone.length === 1 ? 'it' : 'them'} for ${plural(settings.retentionDays, 'day')})`);
-  if (pc.length) lines.push(`${itemWord(pc.length, pc)} to the ${binName(comp)} on ${comp.name}`);
-  if (kept) lines.push(`${plural(kept, 'pair')} kept on both`);
-  $('pairStage').innerHTML = `<div class="pair-done"><div>
-    <div class="big">${del.length ? '🧹' : '✨'}</div>
-    <h3>${del.length ? 'Ready to clean up' : 'Nothing to delete'}</h3>
-    <ul>${lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>
-    ${del.length ? '<button class="primary small" id="pairsApply">Apply</button>' : ''}
-    <p><button class="link" id="pairsDiscard">${del.length ? 'Close without changing anything' : 'Close'}</button></p>
-  </div></div>`;
-  $('pairActions').textContent = '';
-  if (del.length) $('pairsApply').onclick = applyPairs;
-  $('pairsDiscard').onclick = () => closePairs(false, { ask: false });
+  if (phone.length) lines.push([PHONE_DEV, `${itemWord(phone.length, phone)} to Deleted. You can restore ${phone.length === 1 ? 'it' : 'them'} for ${plural(settings.retentionDays, 'day')}.`]);
+  byDev.forEach((list) => {
+    const comp = list[0].remote.comp;
+    const dev = allDevices().find((d) => d.comp === comp);
+    lines.push([dev, `${itemWord(list.length, list)} to the ${binName(comp)}, ${fmtBytes(list.reduce((s, p) => s + cxSize(p), 0))}.`]);
+  });
+  $('pairStage').innerHTML = `<div class="cx-screen">
+    <ul class="cx-plan">${lines.map(([d, t]) => `<li style="--tint:${d.tint}">${d.glyph}<span><b>${esc(d.name)}</b>${esc(t)}</span></li>`).join('')}
+    ${kept ? `<li class="kept"><span><b>Kept on both</b>${plural(kept, 'file')}</span></li>` : ''}</ul>
+    ${del.length ? '' : '<p class="cx-result">Nothing to delete.</p>'}
+  </div>`;
+  const actions = $('pairActions');
+  actions.innerHTML = del.length
+    ? '<button type="button" class="primary wide" id="cxApply">Apply</button><button type="button" class="ghost wide" id="cxCancel">Close without changing anything</button>'
+    : '<button type="button" class="primary wide" id="cxCancel">Close</button>';
+  if (del.length) $('cxApply').onclick = cxApply;
+  $('cxCancel').onclick = () => closePairs(false, { ask: false });
 }
 
-async function applyPairs() {
-  const { del } = pairsPlan();
+async function cxApply() {
+  const { del } = cxPlan();
   if (!del.length) { closePairs(false, { ask: false }); return; }
   const done = await deleteMixed(del);
-  if (done === false) return;   // cancelled the computer confirmation: stay here
+  if (done === false) return;   // cancelled the computer's confirmation: stay here
   closePairs(false, { ask: false });
 }
+
 
 async function browseComputer(comp) {
   $('pcSheet').classList.add('hidden');
@@ -1430,84 +1668,6 @@ async function browseComputer(comp) {
   try {
     const list = (await loadComputerItems(comp)).sort((a, b) => b.taken - a.taken);
     openView({ kind: 'remote', title: comp.name, ids: list.map((p) => p.id), face: null, comp });
-  } catch (e) { toast(e.message); } finally { busy(''); }
-}
-
-// Copies of the same photo on the phone and on the computer, found three ways:
-//   • same picture size and same file size (an exact copy),
-//   • same picture size and same capture time (converted, e.g. HEIC → JPEG),
-//   • same file name (ignoring the extension and endings like " (1)", " copy", "-edited") plus the
-//     same picture size or the same day, since camera names like IMG_1234 repeat over the years.
-const GENERIC_NAMES = new Set(['image', 'photo', 'img', 'picture', 'untitled', 'download', 'screenshot', 'video', 'scan']);
-function baseName(n) {
-  if (!n) return '';
-  let b = n.toLowerCase().replace(/\.[a-z0-9]{2,5}$/, '');
-  for (let i = 0; i < 2; i++) b = b.replace(/(\s*\(\d+\)|\s+copy(\s+\d+)?|\s*-\s*copy|[-_ ]edited|[-_ ]edit)$/, '').trim();
-  return b.length >= 4 && !GENERIC_NAMES.has(b) ? b : '';
-}
-
-async function phoneFileNames() {
-  if (!IOS || photos.every((p) => p.name)) return;   // Android lists names with the photos
-  busy('Reading photo names…');
-  try {
-    const { names } = await Lib.getFileNames();
-    photos.forEach((p) => { if (names[p.id]) p.name = names[p.id]; });
-  } catch { /* match without names */ }
-}
-
-async function findComputerCopies(comp) {
-  $('pcSheet').classList.add('hidden');
-  busy(`Comparing your phone with ${comp.name}…`);
-  try {
-    await phoneFileNames();
-    busy(`Comparing your phone with ${comp.name}…`);
-    const remote = await loadComputerItems(comp);
-    const dims = (p) => `${p.kind}|${Math.min(p.width, p.height)}x${Math.max(p.width, p.height)}`;
-    const phoneByDims = new Map(), phoneByName = new Map();
-    const add = (map, k, p) => { if (!map.has(k)) map.set(k, []); map.get(k).push(p); };
-    for (const p of photos) {
-      if (p.status === 'trash') continue;
-      if (p.width) add(phoneByDims, dims(p), p);
-      const n = baseName(p.name);
-      if (n) add(phoneByName, `${p.kind}|${n}`, p);
-    }
-    // Same capture time. Photos without a time zone in their EXIF get read in different zones by the
-    // phone and the computer, so a whole number of quarter-hours apart (up to 14 h) also counts.
-    const sameTime = (a, b) => {
-      if (!a.taken || !b.taken) return false;
-      const dt = Math.abs(a.taken - b.taken), q = dt % 900000;
-      return dt < 2000 || (dt <= 14 * 3600000 && (q < 2000 || q > 898000));
-    };
-    const same = (a, b) => (a.size && b.size && a.size === b.size) || sameTime(a, b);
-    const sameDay = (a, b) => a.taken && b.taken && Math.abs(a.taken - b.taken) <= 26 * 3600000;
-    const nameOk = (a, b) => (a.width && b.width && dims(a) === dims(b)) || sameDay(a, b);
-    const groups = new Map();   // phone id (or first computer id) -> ids
-    const reasons = new Map();  // same key -> 'file' | 'name'
-    const used = new Set();
-    const join = (key, id, why) => {
-      if (!groups.has(key)) { groups.set(key, [key]); reasons.set(key, why); }
-      groups.get(key).push(id);
-      used.add(id);
-    };
-    for (const r of remote) {
-      let match = r.width ? (phoneByDims.get(dims(r)) || []).find((p) => same(p, r)) : null;
-      if (match) { join(match.id, r.id, 'file'); continue; }
-      const n = baseName(r.name);
-      match = n ? (phoneByName.get(`${r.kind}|${n}`) || []).find((p) => nameOk(p, r)) : null;
-      if (match) join(match.id, r.id, 'name');
-    }
-    // copies within the computer itself: same file and picture size, or same name and picture size
-    const seen = new Map();
-    for (const r of remote) {
-      if (used.has(r.id)) continue;
-      const keys = [r.size && r.width ? `f|${dims(r)}|${r.size}` : '', baseName(r.name) && r.width ? `n|${dims(r)}|${baseName(r.name)}` : ''].filter(Boolean);
-      const hit = keys.map((k) => seen.get(k)).find(Boolean);
-      if (hit) { join(hit, r.id, hit === seen.get(keys[0]) && keys[0].startsWith('f|') ? 'file' : 'name'); continue; }
-      keys.forEach((k) => seen.set(k, r.id));
-    }
-    const list = [...groups.values()];
-    if (!list.length) { toast(`No copies found between this phone and ${comp.name} 🎉`); return; }
-    openPairs(comp, list, list.map((g) => reasons.get(g[0])));
   } catch (e) { toast(e.message); } finally { busy(''); }
 }
 
@@ -1556,27 +1716,11 @@ function renderCopiesButton() {
   btn.classList.toggle('hidden', !computers.length);
   if (!computers.length) return;
   $('pcCopiesSub').textContent = computers.length === 1
-    ? `Photos that are on both this phone and ${computers[0].name}`
-    : `Photos that are on both this phone and one of your computers`;
+    ? `Files that are exactly the same on this phone and ${computers[0].name}`
+    : 'Files that are exactly the same on two of your devices';
 }
 
-function chooseCopiesComputer() {
-  if (computers.length === 1) { findComputerCopies(computers[0]); return; }
-  $('pcSheet').classList.remove('hidden');
-  const body = $('pcBody');
-  body.textContent = '';
-  const card = document.createElement('div');
-  card.className = 'pc-card';
-  card.innerHTML = '<b>Find copies on which computer?</b><small>The companion app needs to be running on it.</small><div class="pc-actions pc-pick"></div>';
-  const box = card.querySelector('.pc-pick');
-  computers.forEach((c) => {
-    const b = document.createElement('button');
-    b.type = 'button'; b.className = 'primary'; b.textContent = c.name;
-    b.onclick = () => findComputerCopies(c);
-    box.append(b);
-  });
-  body.append(card);
-}
+function chooseCopiesComputer() { openCopies(); }
 
 function renderComputersButton() {
   renderCopiesButton();
@@ -1596,7 +1740,7 @@ async function openComputers() {
     card.innerHTML = `<b></b><small>Paired · photos stay on your home network</small>
       <div class="pc-actions"><button class="primary" data-a="copies">Find copies</button><button data-a="browse">Browse photos</button><button class="danger" data-a="forget">Forget</button></div>`;
     card.querySelector('b').textContent = c.name;
-    card.querySelector('[data-a=copies]').onclick = () => findComputerCopies(c);
+    card.querySelector('[data-a=copies]').onclick = () => openCopies(c);
     card.querySelector('[data-a=browse]').onclick = () => browseComputer(c);
     card.querySelector('[data-a=forget]').onclick = () => { computers.splice(i, 1); saveComputers(); renderComputersButton(); openComputers(); };
     body.append(card);
