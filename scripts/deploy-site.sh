@@ -1,6 +1,7 @@
 #!/bin/sh
-# Publishes www/ to GitHub Pages, plus SwipeClean.apk (kept out of main so the
-# native app bundles don't carry a 5 MB copy of themselves).
+# Publishes www/ to GitHub Pages, plus SwipeClean.apk and the Windows companion zip
+# (kept out of main so the native app bundles don't carry copies of them).
+# Build the zip first with companion-windows/build-windows.sh.
 set -e
 cd "$(dirname "$0")/.."
 split=$(git subtree split --prefix www main)
@@ -10,6 +11,11 @@ git rm -r --cached --quiet --ignore-unmatch models   # face models are for the a
 if [ -f SwipeClean.apk ]; then
   blob=$(git hash-object -w SwipeClean.apk)
   git update-index --add --cacheinfo 100644,"$blob",SwipeClean.apk
+fi
+zip=companion-windows/dist/SwipeCleanCompanion-Windows.zip
+if [ -f "$zip" ]; then
+  blob=$(git hash-object -w "$zip")
+  git update-index --add --cacheinfo 100644,"$blob",SwipeCleanCompanion-Windows.zip
 fi
 commit=$(git commit-tree "$(git write-tree)" -p "$split" -m "Deploy site")
 rm -f "$GIT_INDEX_FILE"

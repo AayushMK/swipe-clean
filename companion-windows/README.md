@@ -8,6 +8,8 @@ It speaks the same protocol as the Mac companion ([../companion-mac/README.md](.
 
 ## Download for a PC (no install)
 
+**Download:** https://aayushmk.github.io/swipe-clean/SwipeCleanCompanion-Windows.zip
+
 `./build-windows.sh` (run on a Mac or Linux) makes `dist/SwipeCleanCompanion-Windows.zip`, about 51 MB. It carries Windows' own `node.exe` (the official nodejs.org build, checked against its SHA-256 list) and the Windows build of sharp. On the PC:
 
 1. Unzip it anywhere and double-click **Start Swipe Clean Companion**. The file isn't signed, so Windows SmartScreen may warn first: click **More info**, then **Run anyway**.
