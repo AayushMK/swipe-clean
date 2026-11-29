@@ -763,6 +763,7 @@ public class PhotoLibraryPlugin extends Plugin {
         JSObject body = call.getObject("body", null);
         int timeoutMs = (int) (call.getDouble("timeout", 30.0) * 1000);
         String saveExt = call.getString("saveExt", null);
+        String progressId = call.getString("progressId", null);
         new Thread(() -> {
             final String[] seen = { "" };
             final boolean[] mismatch = { false };
@@ -802,9 +803,30 @@ public class PhotoLibraryPlugin extends Plugin {
                     JSObject ret = new JSObject();
                     ret.put("status", status);
                     if (status == 200) {
-                        try (InputStream in = con.getInputStream(); FileOutputStream out = new FileOutputStream(dest)) {
-                            byte[] b = new byte[1 << 16]; int r; while ((r = in.read(b)) > 0) out.write(b, 0, r);
+                        // With progressId: "pcProgress" events, and cancelDownload stops it.
+                        long total = con.getContentLengthLong(), done = 0, last = 0;
+                        boolean cancelled = false;
+                        if (progressId != null) downloads.put(progressId, false);
+                        File part = new File(dir, dest.getName() + ".part");
+                        try (InputStream in = con.getInputStream(); FileOutputStream out = new FileOutputStream(part)) {
+                            byte[] b = new byte[1 << 16]; int r;
+                            while ((r = in.read(b)) > 0) {
+                                out.write(b, 0, r);
+                                done += r;
+                                if (progressId == null) continue;
+                                if (Boolean.TRUE.equals(downloads.get(progressId))) { cancelled = true; break; }
+                                long now = System.currentTimeMillis();
+                                if (total > 0 && now - last > 250) {
+                                    last = now;
+                                    JSObject ev = new JSObject();
+                                    ev.put("id", progressId); ev.put("fraction", (double) done / total);
+                                    notifyListeners("pcProgress", ev);
+                                }
+                            }
+                        } finally {
+                            if (progressId != null) downloads.remove(progressId);
                         }
+                        if (cancelled || !part.renameTo(dest)) { part.delete(); con.disconnect(); ret.put("status", 0); ret.put("cancelled", true); call.resolve(ret); return; }
                         ret.put("path", android.net.Uri.fromFile(dest).toString());
                     }
                     call.resolve(ret);
@@ -823,6 +845,28 @@ public class PhotoLibraryPlugin extends Plugin {
                 call.reject(mismatch[0] ? "This computer's identity changed. Pair it again." : "Couldn't reach the computer: " + e.getMessage());
             }
         }).start();
+    }
+
+    private final java.util.concurrent.ConcurrentHashMap<String, Boolean> downloads = new java.util.concurrent.ConcurrentHashMap<>();
+
+    @PluginMethod
+    public void cancelDownload(PluginCall call) {
+        String id = call.getString("id", "");
+        if (downloads.containsKey(id)) downloads.put(id, true);
+        call.resolve();
+    }
+
+    /** Deletes downloaded computer videos, except the paths in `keep` (still on screen). */
+    @PluginMethod
+    public void removePcFiles(PluginCall call) {
+        Set<String> keep = new HashSet<>();
+        try {
+            JSArray a = call.getArray("keep", new JSArray());
+            for (int i = 0; i < a.length(); i++) keep.add(new File(Uri.parse(a.getString(i)).getPath()).getName());
+        } catch (Exception ignored) { }
+        File[] files = new File(getContext().getCacheDir(), "pcfiles").listFiles();
+        if (files != null) for (File f : files) if (!keep.contains(f.getName()) && !f.getName().endsWith(".part")) f.delete();
+        call.resolve();
     }
 
     // ---------- People (face recognition) ----------

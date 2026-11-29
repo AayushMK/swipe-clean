@@ -61,7 +61,7 @@ const thumbUrls = new Map();    // id -> displayable URL
 const $ = (id) => document.getElementById(id);
 const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const byStatus = (s) => photos.filter((p) => p.status === s);
-const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const plural = (n, w) => `${Number(n).toLocaleString()} ${w}${n === 1 ? '' : 's'}`;
 const isVideo = (p) => p.kind === 'video';
 const itemWord = (n, list) => {
   const v = list?.length ? list.every(isVideo) : false;
@@ -141,6 +141,12 @@ function sortPending(list) {
   }[settings.sortOrder] || newest;
   return list.sort(by);
 }
+
+// Show all, only photos or only videos. Lasts while the app is open, for this phone's tabs and a
+// computer's photos alike; the swipe deck follows it.
+let kindFilter = 'all';
+const kindOk = (p) => kindFilter === 'all' || (kindFilter === 'videos') === isVideo(p);
+const KIND_WORD = { photos: 'photos', videos: 'videos' };
 
 function sortList(list, status) {
   if (status === 'trash') return list.sort((a, b) => b.trashedAt - a.trashedAt);
@@ -381,6 +387,7 @@ function renderCounts() {
 // Grid renders in pages so huge libraries stay fast.
 const PAGE = 240;
 let gridList = [], gridShown = 0, gridIndex = new Map();
+let gridBase = [];   // the list before the Photos / Videos filter
 const thumbObserver = 'IntersectionObserver' in window
   ? new IntersectionObserver((entries) => {
     for (const e of entries) {
@@ -410,10 +417,11 @@ function makeCell(p) {
   } else if (thumbObserver) thumbObserver.observe(cell);
   else loadThumb(p).then((u) => { if (u) img.src = u; });
   if (now || NATIVE) cell.prepend(img);
-  if (isVideo(p)) {
+  const bySize = sortable() && settings.sortOrder === 'largest' && p.size;
+  if (isVideo(p) || bySize) {
     const v = document.createElement('span');
     v.className = 'vbadge';
-    v.textContent = `▶ ${fmtDuration(p.duration)}`;
+    v.textContent = [isVideo(p) ? `▶ ${fmtDuration(p.duration)}` : '', bySize ? fmtBytes(p.size) : ''].filter(Boolean).join('  ');
     cell.append(v);
   }
   const check = document.createElement('span');
@@ -459,9 +467,12 @@ function renderGrid() {
   if (view) {
     const byId = new Map(photos.map((p) => [p.id, p]));
     remoteItems.forEach((p, id) => byId.set(id, p));
-    gridList = view.ids.map((id) => byId.get(id)).filter((p) => p && p.status !== 'trash');
+    gridBase = view.ids.map((id) => byId.get(id)).filter((p) => p && p.status !== 'trash');
+    // A computer's photos sort and filter like this phone's; other lists keep their own order.
+    gridList = view.kind === 'remote' ? sortPending(gridBase.filter(kindOk)) : gridBase;
   } else {
-    gridList = sortList(byStatus(tab), tab);
+    gridBase = byStatus(tab);
+    gridList = sortList(gridBase.filter(kindOk), tab);
   }
   gridIndex = new Map(gridList.map((p, i) => [p.id, i]));
   for (const id of sel.ids) if (!gridIndex.has(id)) sel.ids.delete(id);
@@ -471,9 +482,13 @@ function renderGrid() {
   if (moreObserver) { moreObserver.disconnect(); moreObserver.observe($('gridEnd')); }
 
   const empty = $('empty');
+  const filteredOut = !gridList.length && gridBase.length > 0 && kindFilter !== 'all';
   // Inside a view (person, copies, a computer) the subtitle already explains an empty list.
-  empty.classList.toggle('hidden', gridList.length > 0 || !!view);
-  if (!gridList.length) {
+  empty.classList.toggle('hidden', gridList.length > 0 || (!!view && !filteredOut));
+  if (filteredOut) {
+    empty.innerHTML = `<div class="big">${kindFilter === 'videos' ? '🎬' : '🖼️'}</div><h3>No ${KIND_WORD[kindFilter]} here</h3><p>${plural(gridBase.length, isVideo(gridBase[0]) ? 'video' : 'photo')} ${gridBase.length === 1 ? 'is' : 'are'} hidden by the filter.</p><button class="primary small" id="emptyAction">Show all</button>`;
+    $('emptyAction').onclick = () => setKindFilter('all');
+  } else if (!gridList.length) {
     const days = settings.retentionDays;
     if (NATIVE && access === 'denied') {
       empty.innerHTML = `<div class="big">🔒</div><h3>Photo access is off</h3><p>Allow Swipe Clean to see your photos so you can review and clean them up.</p><button class="primary small" id="emptyAction">Open Settings</button>`;
@@ -494,7 +509,8 @@ function renderGrid() {
 
   $('gridTools').classList.toggle('hidden', !gridList.length);
   if (!gridList.length && sel.on) setSelecting(false);
-  $('sortBar').classList.toggle('hidden', !!view || tab !== 'pending' || gridList.length < 2 || sel.on);
+  renderKindBar();
+  $('sortBar').classList.toggle('hidden', !sortable() || gridList.length < 2 || sel.on);
   renderSelection();
   $('sortSelect').value = settings.sortOrder;
   $('shuffleBtn').classList.toggle('hidden', settings.sortOrder !== 'random');
@@ -504,6 +520,40 @@ function renderGrid() {
   $('trashInfo').textContent = NATIVE
     ? `Deleted from your phone after ${plural(settings.retentionDays, 'day')}`
     : `Removed for good after ${plural(settings.retentionDays, 'day')}`;
+}
+
+// The Order menu: this phone's To review, and a computer's photos.
+const sortable = () => (view ? view.kind === 'remote' : tab === 'pending');
+const filterable = () => !view || view.kind === 'remote';
+
+function renderKindBar() {
+  const bar = $('kindBar');
+  const videos = gridBase.filter(isVideo).length, photosN = gridBase.length - videos;
+  // Only worth showing when the list has both kinds (or a filter is on, so you can turn it off).
+  const show = filterable() && !sel.on && ((videos && photosN) || kindFilter !== 'all');
+  bar.classList.toggle('hidden', !show);
+  if (!show) return;
+  const n = { all: gridBase.length, photos: photosN, videos };
+  bar.querySelectorAll('button').forEach((b) => {
+    const k = b.dataset.kind, on = k === kindFilter;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on);
+    b.querySelector('b').textContent = n[k].toLocaleString();
+  });
+}
+
+// After changing the filter or order, the list starts over: make sure its controls are on screen
+// without jumping past them.
+function keepControlsInView() {
+  const el = [$('kindBar'), $('gridTools')].find((e) => !e.classList.contains('hidden'));
+  if (el && el.getBoundingClientRect().top < 0) el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+}
+
+function setKindFilter(k) {
+  if (k === kindFilter) return;
+  kindFilter = k;
+  renderGrid();
+  keepControlsInView();
 }
 
 function render() { renderCounts(); renderStorage(); renderGrid(); }
@@ -636,7 +686,8 @@ function setSelecting(on) {
   sel.drag = null;
   if (!on) sel.ids.clear();
   document.body.classList.toggle('selecting', on);
-  $('sortBar').classList.toggle('hidden', !!view || tab !== 'pending' || gridList.length < 2 || on);
+  $('sortBar').classList.toggle('hidden', !sortable() || gridList.length < 2 || on);
+  renderKindBar();
   renderSelection();
 }
 
@@ -940,7 +991,7 @@ function renderViewBar() {
   } else if (view.kind === 'remote') {
     const review = pcReview(view.comp);
     const left = gridList.filter((p) => !review[p.remote.itemId]).length;
-    $('viewSub').textContent = n ? `${itemWord(n, gridList)} on this computer · ${left} not reviewed yet` : 'No photos found. Add a folder in the companion (on a Mac, the Photos library too).';
+    $('viewSub').textContent = n ? `${itemWord(n, gridList)} on this computer · ${left.toLocaleString()} not reviewed yet` : 'No photos found. Add a folder in the companion (on a Mac, the Photos library too).';
   } else if (view.kind === 'dups') {
     const extra = view.groups.reduce((a, g) => a + g.length - 1, 0);
     $('viewSub').textContent = view.groups.length
@@ -1215,26 +1266,71 @@ function remoteImage(p, size) {
   return remoteImgCache.get(key);
 }
 
-// A computer's video, downloaded to a temporary file on the phone so it can play (only while the
-// app is open; cleared on the next launch). Formats the phone can't play are reported, not tried.
-const remoteVideoCache = new Map();
+// A computer's video, downloaded to a temporary file on the phone so it can play. Nothing downloads
+// until you ask to play it (short clips excepted), big files ask first, and each file is removed
+// from the phone once it's off screen. Formats the phone can't play are reported, not tried.
+const remoteVideoCache = new Map();   // id → { promise, path, url, pid }
 const PLAYABLE = new Set(['mov', 'mp4', 'm4v', '3gp']);
-function remoteVideo(p) {
-  if (!remoteVideoCache.has(p.id)) {
-    const comp = p.remote.comp;
-    const ext = (p.name?.split('.').pop() || 'mov').toLowerCase();
-    remoteVideoCache.set(p.id, (async () => {
-      if (!PLAYABLE.has(ext)) { toast(`This phone can't play .${ext} videos`); return null; }
-      await pcReachable(comp);
-      const r = await Lib.computerRequest({ host: comp.host, port: comp.port, path: `/file?id=${encodeURIComponent(p.remote.itemId)}`,
-        method: 'GET', token: comp.token, pin: comp.fp, timeout: 600, saveExt: ext });
-      if (r.status === 404) { toast(`Update Swipe Clean Companion on ${comp.name} to play its videos here`); return null; }
-      if (r.status !== 200 || !r.path) throw new Error(`status ${r.status}`);
-      return Cap.convertFileSrc(r.path);
-    })().catch(() => { remoteVideoCache.delete(p.id); toast(`Couldn't load this video from ${comp.name}`); return null; })
-      .then((u) => { if (!u) remoteVideoCache.delete(p.id); return u; }));
+const AUTO_VIDEO = 60e6;    // clips up to this size load by themselves in the swipe deck
+const ASK_VIDEO = 300e6;    // bigger than this: ask before downloading
+const videoProgress = new Map();   // download id → callback(fraction)
+let progressSub = null;
+
+function remoteVideo(p, { onProgress, ask = true } = {}) {
+  const have = remoteVideoCache.get(p.id);
+  if (have) { if (onProgress && have.pid) videoProgress.set(have.pid, onProgress); return have.promise; }
+  const comp = p.remote.comp;
+  const ext = (p.name?.split('.').pop() || 'mov').toLowerCase();
+  if (!PLAYABLE.has(ext)) { toast(`This phone can't play .${ext} videos. You can still keep or delete it.`); return Promise.resolve(null); }
+  const size = p.size || 0;
+  if (NATIVE && storage?.freeBytes != null && size > storage.freeBytes - 500e6) {
+    toast(`Not enough free space on this phone to play this ${fmtBytes(size)} video. You can still keep or delete it.`);
+    return Promise.resolve(null);
   }
-  return remoteVideoCache.get(p.id);
+  if (ask && size > ASK_VIDEO && !confirm(`Download this ${fmtBytes(size)} video from ${comp.name} to play it?\n\nIt can take a while over Wi-Fi. It's removed from this phone when you move on.`)) {
+    return Promise.resolve(null);
+  }
+  pruneRemoteVideos();
+  const entry = { pid: `${p.id}:${Date.now()}` };
+  if (onProgress) videoProgress.set(entry.pid, onProgress);
+  entry.promise = (async () => {
+    if (!progressSub && Lib.addListener) progressSub = await Lib.addListener('pcProgress', (e) => videoProgress.get(e.id)?.(e.fraction));
+    await pcReachable(comp);
+    const r = await Lib.computerRequest({ host: comp.host, port: comp.port, path: `/file?id=${encodeURIComponent(p.remote.itemId)}`,
+      method: 'GET', token: comp.token, pin: comp.fp, timeout: 3600, saveExt: ext, progressId: entry.pid });
+    if (r.cancelled) return null;
+    if (r.status === 404) { toast(`Update Swipe Clean Companion on ${comp.name} to play its videos here`); return null; }
+    if (r.status !== 200 || !r.path) throw new Error(`status ${r.status}`);
+    entry.path = r.path;
+    entry.url = Cap.convertFileSrc(r.path);
+    return entry.url;
+  })().catch(() => { toast(`Couldn't load this video from ${comp.name}`); return null; })
+    .then((u) => {
+      videoProgress.delete(entry.pid);
+      entry.pid = null;
+      if (!u && remoteVideoCache.get(p.id) === entry) remoteVideoCache.delete(p.id);
+      return u;
+    });
+  remoteVideoCache.set(p.id, entry);
+  return entry.promise;
+}
+
+// Stop downloading videos that aren't wanted any more (keep = ids still on screen).
+function cancelRemoteVideos(keep = []) {
+  for (const [id, e] of remoteVideoCache) if (e.pid && !keep.includes(id)) Lib.cancelDownload?.({ id: e.pid });
+}
+
+// Remove downloaded videos that are no longer playing on screen.
+function pruneRemoteVideos(keepIds = []) {
+  if (!NATIVE || !Lib.removePcFiles) return;
+  const onScreen = new Set([...document.querySelectorAll('video')].map((v) => v.getAttribute('src')));
+  const keep = [];
+  for (const [id, e] of remoteVideoCache) {
+    if (e.pid) continue;                                  // still downloading
+    if (e.url && (onScreen.has(e.url) || keepIds.includes(id))) keep.push(e.path);
+    else remoteVideoCache.delete(id);
+  }
+  Lib.removePcFiles({ keep }).catch(() => {});
 }
 
 async function loadComputerItems(comp) {
@@ -1244,7 +1340,8 @@ async function loadComputerItems(comp) {
   for (const it of items) {
     const id = `r:${comp.id}:${it.id}`;
     remoteItems.set(id, { id, remote: { comp, itemId: it.id, source: it.source }, name: it.name, size: it.size, taken: it.taken, synced: it.synced,
-      width: it.width, height: it.height, kind: it.kind, duration: it.duration, status: 'remote' });
+      width: it.width, height: it.height, kind: it.kind, duration: it.duration, status: 'remote',
+      screenshot: /screen ?shot|screenshot|screen ?record/i.test(it.name || '') });
   }
   return [...remoteItems.values()].filter((p) => p.remote.comp === comp);
 }
@@ -1323,6 +1420,8 @@ function closePairs(fromPop = false, { ask = true } = {}) {
   $('pairStage').textContent = '';
   $('pairActions').textContent = '';
   stopPairVideos();
+  cancelRemoteVideos();
+  pruneRemoteVideos();
   document.body.style.overflow = '';
   if (!fromPop && history.state?.pairs) history.back();
   render();
@@ -1529,7 +1628,9 @@ function cxMedia(p) {
     play.onclick = async () => {
       play.classList.add('loading');
       play.innerHTML = '<span class="spinner small"></span>';
-      const u = await loadFull(p);
+      const u = p.remote
+        ? await remoteVideo(p, { onProgress: (f) => { play.innerHTML = `<span class="pct">${Math.round(f * 100)}%</span>`; } })
+        : await loadFull(p);
       if (!u || !box.isConnected) { play.classList.remove('loading'); play.innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg>'; return; }
       const v = document.createElement('video');
       v.src = u; v.controls = true; v.playsInline = true; v.autoplay = true;
@@ -1834,14 +1935,19 @@ function openSwiper(startId, comp = null) {
   let list;
   if (comp) {
     const review = pcReview(comp);
-    const all = (view?.ids || []).map((id) => remoteItems.get(id)).filter(Boolean);
+    // Same order and filter as the grid on screen.
+    const all = view?.kind === 'remote' && view.comp === comp ? gridList.slice() : (view?.ids || []).map((id) => remoteItems.get(id)).filter(Boolean);
     list = all.filter((p) => !review[p.remote.itemId]);
     const tapped = startId && all.find((p) => p.id === startId);
     if (tapped && !list.includes(tapped)) list.unshift(tapped);   // looking again at one you already decided on
   } else {
-    list = sortList(byStatus('pending'), 'pending');
+    list = sortList(byStatus('pending').filter(kindOk), 'pending');
   }
-  if (!list.length) { if (comp) toast(`You’ve been through every photo on ${comp.name}`); return; }
+  if (!list.length) {
+    const what = kindFilter === 'all' ? 'photo' : kindFilter.slice(0, -1);
+    toast(comp ? `You’ve been through every ${what} on ${comp.name}` : `No ${what}s left to review`);
+    return;
+  }
   $('swiperClose').querySelector('span').textContent = comp ? comp.name : 'All photos';
   let start = startId ? list.findIndex((p) => p.id === startId) : 0;
   if (start < 0) start = 0;
@@ -1864,6 +1970,8 @@ function closeSwiper(fromPop = false) {
   swipe.urls.forEach((u) => { if (u?.startsWith('blob:')) URL.revokeObjectURL(u); });
   swipe.urls.clear();
   $('deck').textContent = '';
+  cancelRemoteVideos();
+  pruneRemoteVideos();
   if (!fromPop && history.state?.swiper) history.back();
   render();
 }
@@ -1887,7 +1995,7 @@ function updateSwiperBar() {
   $('swiperBar').style.width = `${Math.min(100, (done / goal) * 100)}%`;
   $('swiperCount').textContent = `${done} / ${goal} today`;
   const left = swipe.queue.length - swipe.index;
-  $('swiperLeft').textContent = left > 0 ? `${left} left` : '';
+  $('swiperLeft').textContent = left > 0 ? `${left.toLocaleString()} left` : '';
   $('btnUndo').disabled = swipe.history.length === 0;
   const finished = swipe.index >= swipe.queue.length;
   $('btnKeep').disabled = $('btnTrash').disabled = finished;
@@ -1916,7 +2024,17 @@ function buildCard(p, isTop) {
     Lib.getInfo({ id: p.id }).then(({ size }) => { p.size = size; info.textContent = infoText(p); }).catch(() => {});
   }
 
-  if (isVideo(p)) {
+  if (isVideo(p) && p.remote) {
+    // A computer's video: its picture first; the file downloads when you tap (short clips by themselves).
+    card.classList.add('is-video');
+    remoteImage(p, 1024).then((u) => { if (u && img.isConnected) img.src = u; });
+    const badge = document.createElement('div');
+    badge.className = 'vplay';
+    badge.textContent = `▶ Tap to play · ${fmtBytes(p.size) || 'video'}`;
+    card.append(badge);
+    if (isTop && p.size && p.size <= AUTO_VIDEO) playRemoteCard(card, p);
+    else if (!isTop && p.size && p.size <= AUTO_VIDEO) remoteVideo(p, { ask: false });   // get the next short clip ready
+  } else if (isVideo(p)) {
     card.classList.add('is-video');
     const badge = document.createElement('div');
     badge.className = 'vplay';
@@ -1942,6 +2060,27 @@ function buildCard(p, isTop) {
   return card;
 }
 
+// Download (with progress) and play a computer's video on its swipe card.
+async function playRemoteCard(card, p) {
+  if (card.dataset.loading) return;
+  card.dataset.loading = '1';
+  const badge = card.querySelector('.vplay');
+  const show = (f) => { if (badge) badge.textContent = `Loading video ${Math.round(f * 100)}%`; };
+  show(0);
+  const u = await remoteVideo(p, { onProgress: show });
+  delete card.dataset.loading;
+  if (!card.isConnected) return;
+  if (!u) { if (badge) badge.textContent = `▶ Tap to play · ${fmtBytes(p.size) || 'video'}`; return; }
+  const img = card.querySelector('img');
+  const v = document.createElement('video');
+  v.src = u; v.muted = swipe.muted; v.loop = true; v.playsInline = true; v.autoplay = true;
+  v.setAttribute('playsinline', ''); v.setAttribute('webkit-playsinline', '');
+  if (img?.src) v.poster = img.src;
+  v.addEventListener('playing', () => { img?.remove(); updateMuteBadge(card); }, { once: true });
+  card.insertBefore(v, card.firstChild);
+  v.play().catch(() => { if (badge) badge.textContent = '▶ Tap to play'; });
+}
+
 function updateMuteBadge(card) {
   const b = card.querySelector('.vplay');
   if (b) b.textContent = swipe.muted ? '🔇 Tap for sound' : '🔊 Sound on';
@@ -1950,6 +2089,8 @@ function updateMuteBadge(card) {
 // Tap on a video card: play if paused, otherwise toggle sound.
 function tapCard(card) {
   const v = card.querySelector('video');
+  const cur = swipe.queue[swipe.index];
+  if (!v && cur?.remote && isVideo(cur) && cur.id === card.dataset.id) { playRemoteCard(card, cur); return; }
   if (!v) {   // photo: open it full size
     const p = swipe.queue[swipe.index];
     if (p && p.id === card.dataset.id) openViewer(p, { fromSwipe: true });
@@ -1991,6 +2132,7 @@ function renderDeck() {
 
   const top = swipe.queue[swipe.index];
   const next = swipe.queue[swipe.index + 1];
+  if (swipe.comp) { cancelRemoteVideos([top.id, next?.id]); pruneRemoteVideos([top.id, next?.id]); }
   if (next) deck.append(buildCard(next, false));
   const card = buildCard(top, true);
   deck.append(card);
@@ -3029,9 +3171,10 @@ function setupSort() {
     saveSettings();
     if (settings.sortOrder === 'random') randKeys.clear();
     renderGrid();
-    $('gridWrap').scrollIntoView({ block: 'nearest' });
+    keepControlsInView();
   };
   $('shuffleBtn').onclick = () => { randKeys.clear(); renderGrid(); };
+  $('kindBar').querySelectorAll('button').forEach((b) => { b.onclick = () => setKindFilter(b.dataset.kind); });
 }
 
 async function init() {

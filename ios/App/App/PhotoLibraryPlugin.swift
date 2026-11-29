@@ -123,6 +123,8 @@ public class PhotoLibraryPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "getFileNames", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "hashItems", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "cloudIds", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "cancelDownload", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "removePcFiles", returnType: CAPPluginReturnPromise),
     ]
 
     private let imageManager = PHCachingImageManager()
@@ -664,15 +666,31 @@ public class PhotoLibraryPlugin: CAPPlugin, CAPBridgedPlugin {
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pcfiles")
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let dest = dir.appendingPathComponent("\(UUID().uuidString).\(ext.isEmpty ? "bin" : ext)")
-            session.downloadTask(with: req) { tmp, resp, err in
+            // With progressId: "pcProgress" events while it downloads, and cancelDownload can stop it.
+            let pid = call.getString("progressId")
+            var observer: NSKeyValueObservation?
+            let task = session.downloadTask(with: req) { tmp, resp, err in
                 session.finishTasksAndInvalidate()
+                observer?.invalidate()
+                if let pid = pid { self.downloadsLock.lock(); self.downloads[pid] = nil; self.downloadsLock.unlock() }
+                if let err = err as? URLError, err.code == .cancelled { return call.resolve(["status": 0, "cancelled": true]) }
                 if let err = err { return call.reject(pinner.mismatch ? "This computer's identity changed. Pair it again." : err.localizedDescription) }
                 let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
                 guard status == 200, let tmp = tmp, (try? FileManager.default.moveItem(at: tmp, to: dest)) != nil else {
                     return call.resolve(["status": status == 200 ? 500 : status])
                 }
                 call.resolve(["status": status, "path": dest.absoluteString])
-            }.resume()
+            }
+            if let pid = pid {
+                downloadsLock.lock(); downloads[pid] = task; downloadsLock.unlock()
+                var last = Date.distantPast
+                observer = task.progress.observe(\.fractionCompleted) { [weak self] pr, _ in
+                    guard Date().timeIntervalSince(last) > 0.25 else { return }
+                    last = Date()
+                    self?.notifyListeners("pcProgress", data: ["id": pid, "fraction": pr.fractionCompleted])
+                }
+            }
+            task.resume()
             return
         }
         session.dataTask(with: req) { data, resp, err in
@@ -685,6 +703,24 @@ public class PhotoLibraryPlugin: CAPPlugin, CAPBridgedPlugin {
             else { ret["text"] = String(decoding: d, as: UTF8.self) }
             call.resolve(ret)
         }.resume()
+    }
+
+    private var downloads: [String: URLSessionTask] = [:]
+    private let downloadsLock = NSLock()
+
+    @objc func cancelDownload(_ call: CAPPluginCall) {
+        downloadsLock.lock(); let t = downloads[call.getString("id") ?? ""]; downloadsLock.unlock()
+        t?.cancel()
+        call.resolve()
+    }
+
+    /// Deletes downloaded computer videos, except the paths in `keep` (still on screen).
+    @objc func removePcFiles(_ call: CAPPluginCall) {
+        let keep = Set((call.getArray("keep", String.self) ?? []).compactMap { URL(string: $0)?.lastPathComponent })
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pcfiles")
+        for f in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        where !keep.contains(f.lastPathComponent) { try? FileManager.default.removeItem(at: f) }
+        call.resolve()
     }
 
     @objc func scheduleBusyCheck(_ call: CAPPluginCall) {
