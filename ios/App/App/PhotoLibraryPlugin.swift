@@ -421,23 +421,27 @@ public class PhotoLibraryPlugin: CAPPlugin, CAPBridgedPlugin {
             let opts = PHFetchOptions()
             opts.predicate = NSPredicate(format: "mediaType == %d || mediaType == %d",
                                          PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
-            PHAsset.fetchAssets(with: opts).enumerateObjects { a, _, _ in
+            let all = PHAsset.fetchAssets(with: opts)
+            let total = all.count
+            all.enumerateObjects { a, i, _ in
+                // "storageProgress" lets the app show how far it is (Largest first waits for this).
+                if i % 250 == 0 { self.notifyListeners("storageProgress", data: ["done": i, "total": total]) }
                 autoreleasepool {
                     let b = Self.bytes(of: a)
                     sizes[a.localIdentifier] = b
                     if a.mediaType == .video { videoBytes += b; videoCount += 1 } else { photoBytes += b; photoCount += 1 }
                 }
             }
-            var total: Int64 = 0, free: Int64 = 0
+            var totalBytes: Int64 = 0, free: Int64 = 0
             let keys: Set<URLResourceKey> = [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey]
             if let v = try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: keys) {
-                total = Int64(v.volumeTotalCapacity ?? 0)
+                totalBytes = Int64(v.volumeTotalCapacity ?? 0)
                 free = v.volumeAvailableCapacityForImportantUsage ?? 0
             }
             call.resolve([
                 "photoBytes": photoBytes, "videoBytes": videoBytes,
                 "photoCount": photoCount, "videoCount": videoCount,
-                "totalBytes": total, "freeBytes": free,
+                "totalBytes": totalBytes, "freeBytes": free,
                 "sizes": sizes,
             ])
         }
