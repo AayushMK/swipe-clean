@@ -248,7 +248,9 @@ async function purgeExpired({ force = false } = {}) {
 /* ---------- Native library sync ---------- */
 
 // iOS reads file sizes during the storage scan (too slow to do while listing photos).
-let sizeCache = {};
+// File sizes for Largest first (iPhone measures them in the background). Remembered between launches
+// so the order is right straight away; refreshed every launch.
+let sizeCache = (() => { try { return JSON.parse(localStorage.getItem('sizeCache') || '{}'); } catch { return {}; } })();
 
 async function syncNativeLibrary() {
   let lib = [];
@@ -511,6 +513,7 @@ function renderGrid() {
   if (!gridList.length && sel.on) setSelecting(false);
   renderKindBar();
   $('sortBar').classList.toggle('hidden', !sortable() || gridList.length < 2 || sel.on);
+  renderSizeStatus();
   renderSelection();
   $('sortSelect').value = settings.sortOrder;
   $('shuffleBtn').classList.toggle('hidden', settings.sortOrder !== 'random');
@@ -566,19 +569,41 @@ let storageLoading = false;
 async function refreshStorage() {
   if (!NATIVE || storageLoading || !(access === 'granted' || access === 'limited')) return;
   storageLoading = true;
+  sizeProgress = null;
   renderStorage();
+  let sub = null;
   try {
+    sub = await Lib.addListener?.('storageProgress', (e) => { sizeProgress = e; renderSizeStatus(); renderStorage(); });
     storage = await Lib.getStorageInfo();
     if (storage.sizes) {
       sizeCache = storage.sizes;
       delete storage.sizes;
+      try { localStorage.setItem('sizeCache', JSON.stringify(sizeCache)); } catch { /* too big to keep: measured again next time */ }
       photos.forEach((p) => { if (sizeCache[p.id] != null) p.size = sizeCache[p.id]; });
       if (tab === 'pending' && settings.sortOrder === 'largest') renderGrid();
     }
     localStorage.setItem('storageInfo', JSON.stringify(storage));
   } catch (e) { console.error(e); }
+  sub?.remove?.();
   storageLoading = false;
+  sizeProgress = null;
   renderStorage();
+  renderSizeStatus();
+}
+
+// While sizes are being measured, Largest first says so (and how far along it is).
+let sizeProgress = null;
+function renderSizeStatus() {
+  const el = $('sizeStatus');
+  const show = storageLoading && settings.sortOrder === 'largest' && !view && tab === 'pending' && !sel.on;
+  el.classList.toggle('hidden', !show);
+  if (!show) return;
+  const { done = 0, total = 0 } = sizeProgress || {};
+  const known = photos.some((p) => p.size != null);
+  el.querySelector('.txt').textContent = total
+    ? `Measuring file sizes… ${done.toLocaleString()} of ${total.toLocaleString()}. ${known ? 'The order updates when it’s done.' : 'Largest first appears when it’s done.'}`
+    : 'Measuring file sizes…';
+  el.querySelector('i').style.width = total ? `${Math.round((done / total) * 100)}%` : '0%';
 }
 
 function renderStorage() {
@@ -596,14 +621,15 @@ function renderStorage() {
   }
   $('storageLabel').textContent = NATIVE ? 'Photos & videos on this phone' : 'Photos & videos in Swipe Clean';
   if (!s) {
-    $('storageValue').textContent = storageLoading ? 'Calculating…' : '—';
+    $('storageValue').textContent = storageLoading ? `Calculating…${sizeProgress?.total ? ` ${Math.round((sizeProgress.done / sizeProgress.total) * 100)}%` : ''}` : '—';
     $('storageBar').classList.add('hidden');
     $('storageLegend').textContent = '';
     $('storageSub').textContent = '';
     return;
   }
   const media = s.photoBytes + s.videoBytes;
-  $('storageValue').textContent = zero(media) + (storageLoading ? ' · updating…' : '');
+  const pct = sizeProgress?.total ? ` ${Math.round((sizeProgress.done / sizeProgress.total) * 100)}%` : '';
+  $('storageValue').textContent = zero(media) + (storageLoading ? ` · updating${pct}` : '');
   $('storageLegend').innerHTML =
     `<span><i class="dot photos"></i>Photos ${zero(s.photoBytes)} · ${s.photoCount.toLocaleString()}</span>` +
     `<span><i class="dot videos"></i>Videos ${zero(s.videoBytes)} · ${s.videoCount.toLocaleString()}</span>`;
@@ -3170,6 +3196,7 @@ function setupSort() {
     settings.sortOrder = sel.value;
     saveSettings();
     if (settings.sortOrder === 'random') randKeys.clear();
+    if (settings.sortOrder === 'largest' && !view && photos.some((p) => p.size == null)) refreshStorage();
     renderGrid();
     keepControlsInView();
   };
