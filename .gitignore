@@ -4,3 +4,4 @@ node_modules/
 *.apk
 companion-mac/build/
 companion-windows/dist/
+companion-mac/dist/

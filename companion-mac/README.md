@@ -3,7 +3,11 @@
 A small menu-bar app that lets the Swipe Clean phone app see the photos on this Mac, find copies
 of phone photos, and move Mac copies to the Trash.
 
-- **Build:** `./build.sh` → `build/Swipe Clean Companion.app` (open it; it lives in the menu bar).
+- **Download for another Mac:** https://aayushmk.github.io/swipe-clean/SwipeCleanCompanion-Mac.zip
+  (macOS 13 or newer, Apple-chip or Intel). Unzip, drag **Swipe Clean Companion** to Applications and open it.
+  It isn't notarized, so the first time macOS says it can't check it: click **Done**, then go to
+  **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
+- **Build:** `./build.sh` → `build/Swipe Clean Companion.app` (open it; it lives in the menu bar) and `dist/SwipeCleanCompanion-Mac.zip`.
 - **Pair:** in the phone app tap **Your computer**, pick this Mac, type the 6-digit code from the menu bar.
 - **What it shares:** the Photos app library (asks for Photos access once) and any folders you add from
   the menu. Only to phones you paired, only on your local network.

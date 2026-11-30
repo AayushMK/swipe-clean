@@ -4,8 +4,13 @@ set -e
 cd "$(dirname "$0")"
 APP="build/Swipe Clean Companion.app"
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-swiftc -O -target arm64-apple-macos13 main.swift -o "$APP/Contents/MacOS/SwipeCleanCompanion" \
-  -framework AppKit -framework Photos -framework Network -framework CryptoKit -framework AVFoundation
+# Universal: runs on Apple-chip and Intel Macs.
+for arch in arm64 x86_64; do
+  swiftc -O -target $arch-apple-macos13 main.swift -o "build/SwipeCleanCompanion-$arch" \
+    -framework AppKit -framework Photos -framework Network -framework CryptoKit -framework AVFoundation
+done
+lipo -create build/SwipeCleanCompanion-arm64 build/SwipeCleanCompanion-x86_64 -output "$APP/Contents/MacOS/SwipeCleanCompanion"
+rm -f build/SwipeCleanCompanion-arm64 build/SwipeCleanCompanion-x86_64
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -24,4 +29,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 codesign --force --deep -s - "$APP"
-echo "Built $APP"
+# Download for other Macs (deploy-site.sh publishes it).
+mkdir -p dist; rm -f dist/SwipeCleanCompanion-Mac.zip
+ditto -c -k --keepParent "$APP" dist/SwipeCleanCompanion-Mac.zip
+echo "Built $APP and dist/SwipeCleanCompanion-Mac.zip"
