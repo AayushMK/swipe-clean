@@ -468,23 +468,40 @@ html, body, button, .cell, .card { touch-action: manipulation; }
 .selecting .cell .check { display: block; }
 .selecting .cell { touch-action: pan-y; }   /* up/down scrolls, sideways drags select */
 .selecting .cell:active img { transform: none; }
-.cell.sel img { transform: scale(.86); border-radius: 6px; }
-.cell.sel { background: #000; }
-.cell.sel .check { background: var(--accent); }
+.cell::after { content: ''; position: absolute; inset: 0; background: rgba(255,255,255,0); pointer-events: none; transition: background-color .12s; }
+.cell.sel::after { background: rgba(255,255,255,.22); }
+.cell .check { z-index: 1; transition: transform .12s ease, background-color .12s; }
+.cell.sel .check { background: var(--accent); transform: scale(1.08); }
 .cell.sel .check::after { content: ''; position: absolute; left: 6px; top: 2px; width: 5px; height: 10px;
   border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
 .selecting .fab { display: none; }
 .sel-bar {
-  position: fixed; left: 0; right: 0; bottom: 0; z-index: 25; display: flex; gap: 10px; justify-content: center;
-  padding: 12px 16px calc(var(--safe-bottom) + 12px); background: rgba(24,24,34,.92);
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 25; display: grid; gap: 10px;
+  padding: 10px 16px calc(var(--safe-bottom) + 12px); background: rgba(24,24,34,.92);
   -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); border-top: 1px solid var(--line);
 }
 .sel-bar.hidden { display: none; }
-.sel-bar button { flex: 1; max-width: 220px; padding: 14px 12px; border-radius: 14px; font-weight: 700; font-size: 15px; background: var(--panel-2); color: var(--text); }
-.sel-bar button.trash { color: #fff; background: var(--trash); }
-.sel-bar button.keep { color: #062; background: var(--keep); }
-.sel-bar button:disabled { opacity: .4; }
-.selecting #app { padding-bottom: calc(var(--safe-bottom) + 90px); }
+.sel-info { display: flex; align-items: center; justify-content: center; gap: 14px; font-size: 14px; font-weight: 600; color: var(--text); }
+.sel-info .link { font-size: 14px; }
+.sel-actions { display: flex; gap: 10px; justify-content: center; }
+.sel-actions button { flex: 1; max-width: 220px; padding: 14px 12px; border-radius: 14px; font-weight: 700; font-size: 15px; background: var(--panel-2); color: var(--text); }
+.sel-actions button.trash { color: #fff; background: var(--trash); }
+.sel-actions button.keep { color: #062; background: var(--keep); }
+.sel-actions button:disabled { opacity: .4; }
+.selecting #app { padding-bottom: calc(var(--safe-bottom) + 130px); }
+/* While selecting, Cancel stays at the top of the screen */
+.selecting .grid-tools {
+  position: sticky; top: var(--safe-top); z-index: 6; margin: 0 -14px 10px; padding: 6px 16px 8px;
+  background: rgba(14,14,20,.92); box-shadow: 0 calc(-1 * var(--safe-top)) 0 rgba(14,14,20,.92);
+}
+.selecting .grid-tools .sel-btn { margin-left: auto; }
+
+/* Share options open on top of the full-size viewer too */
+#shareSheet { z-index: 45; }
+
+/* Pinching the grid: it follows the fingers, then settles */
+.grid { position: relative; }
+#gridWrap { overflow-x: clip; }
 
 /* People (iPhone): faces found on the phone, tap one to see that person's photos */
 .people { margin-top: 14px; }
@@ -687,3 +704,10 @@ html, body, button, .cell, .card { touch-action: manipulation; }
 .pair-actions button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .pair-actions button.ghost { background: none; }
 .size-status .spinner.small { width: 15px; height: 15px; border-width: 2px; }
+
+/* Small thumbnails: labels shrink to fit, and the smallest ones show none (like Photos) */
+.grid.dense .cell .badge, .grid.dense .cell .vbadge { font-size: 9px; padding: 1px 4px; white-space: nowrap; right: 3px; bottom: 3px; }
+.grid.tiny .cell .badge { display: none; }
+.grid.dense .cell .check { width: 17px; height: 17px; right: 3px; bottom: 3px; border-width: 1.5px; }
+.grid.dense .cell .check::after { left: 4px; top: 1px; width: 4px; height: 8px; }
+.selecting .grid.dense .cell .badge, .selecting .grid.dense .cell .vbadge { display: none; }
