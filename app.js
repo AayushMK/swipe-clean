@@ -973,6 +973,7 @@ function setupSelection() {
 
   grid.addEventListener('touchstart', (e) => {
     clearTimeout(pressTimer);
+    if (gp && mode !== 'pinch') pinchEnd();
     if (e.touches.length === 1) sel.suppressClick = false;   // a fresh gesture
     if (e.touches.length === 2) {
       // Two fingers: spreading/pinching resizes the grid; sliding together selects (iPhone shortcut).
@@ -1015,6 +1016,7 @@ function setupSelection() {
       }
       return;
     }
+    if (mode === 'done') return;
     if (mode === 'pinch' && e.touches.length >= 2) {
       e.preventDefault();
       pinchMove(e.touches);
@@ -1041,8 +1043,12 @@ function setupSelection() {
 
   const end = (e) => {
     clearTimeout(pressTimer);
-    if ((mode === 'range' || mode === 'pinch' || mode === 'two') && e.touches.length) return;   // a finger is still down
-    if (mode === 'pinch') { pinchEnd(); localStorage.setItem('gridCols', String(gridCols())); sel.suppressClick = true; }
+    if (gp && e.touches.length < 2) {   // a pinch is over as soon as it is not two fingers any more
+      pinchEnd(); localStorage.setItem('gridCols', String(gridCols())); sel.suppressClick = true;
+      mode = e.touches.length ? 'done' : null;
+      return;
+    }
+    if ((mode === 'range' || mode === 'pinch' || mode === 'two' || mode === 'done') && e.touches.length) return;   // a finger is still down
     if (mode === 'range') rangeEnd();
     mode = null;
   };
@@ -1051,8 +1057,8 @@ function setupSelection() {
   // and stay shrunk.
   window.addEventListener('touchend', end, { passive: true });
   window.addEventListener('touchcancel', end, { passive: true });
-  // If a pinch was somehow left half-done, any new touch puts the grid back.
-  window.addEventListener('touchstart', (e) => { if (mode === 'pinch' && e.touches.length === 1) { pinchEnd(); mode = null; } }, { passive: true, capture: true });
+  // If a pinch was somehow left half-done, any new touch anywhere puts the grid back.
+  window.addEventListener('touchstart', (e) => { if (gp && mode !== 'pinch') { pinchEnd(); mode = null; } }, { passive: true, capture: true });
 
   // Mouse: while selecting, press and drag across photos.
   let mouse = null;
