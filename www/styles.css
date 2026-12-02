@@ -501,7 +501,7 @@ html, body, button, .cell, .card { touch-action: manipulation; }
 
 /* Pinching the grid: it follows the fingers, then settles */
 .grid { position: relative; }
-#gridWrap { overflow-x: clip; }
+#gridWrap { overflow: clip; }   /* while pinching, the grow never spills over the cards above or the sides */
 
 /* People (iPhone): faces found on the phone, tap one to see that person's photos */
 .people { margin-top: 14px; }

@@ -923,12 +923,15 @@ function pinchMove(touches) {
   gp.m = m;
   const want = gp.w0 * pinchSpread(touches) / gp.d0;            // how big a photo should look now
   const exact = (gp.W + GRID_GAP) / (want + GRID_GAP);          // columns that size means
+  // Photos glide into the nearest number of columns. The grid only ever grows a little with the
+  // fingers, never shrinks below the screen width, so no empty space opens up: pinching in just
+  // brings in more columns, like Photos.
   let cols = gp.cols;
-  if (Math.abs(exact - cols) > 0.62) cols = Math.max(2, Math.min(8, Math.round(exact)));
+  if (Math.abs(exact - cols) > 0.6) cols = Math.max(2, Math.min(8, Math.round(exact)));
   if (cols !== gp.cols) { gp.cols = cols; gridFlip(() => setGridCols(cols)); }
-  let s = want / cellWidth(gp.W, cols);
-  if (s > 1.5) s = 1.5 + (s - 1.5) * 0.25;                       // past the ends it resists
-  if (s < 0.7) s = 0.7 - (0.7 - s) * 0.25;
+  let s = Math.max(1, want / cellWidth(gp.W, cols));
+  const top = cols === 2 ? 1.25 : cellWidth(gp.W, cols - 1) / cellWidth(gp.W, cols);
+  if (s > top) s = top + (s - top) * 0.25;                        // past the biggest size it resists
   // The point under the fingers stays under the fingers.
   const ox = gp.cell?.isConnected ? gp.cell.offsetLeft + gp.fx * gp.cell.offsetWidth : gp.px;
   const oy = gp.cell?.isConnected ? gp.cell.offsetTop + gp.fy * gp.cell.offsetHeight : gp.py;
