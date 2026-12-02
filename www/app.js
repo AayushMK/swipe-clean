@@ -888,6 +888,8 @@ function pinchBegin(two) {
     fx: cr ? (two.m.x - cr.left) / cr.width : 0, fy: cr ? (two.m.y - cr.top) / cr.height : 0,
     px: two.m.x - r.left, py: two.m.y - r.top, m: two.m, s: 1, tx: 0, ty: 0, ox: 0, oy: 0,
   };
+  touchSeenAt = performance.now(); touchCount = 2;
+  requestAnimationFrame(pinchWatch);
 }
 
 // Visible photos glide from where they were to their place in the new layout.
@@ -938,6 +940,20 @@ function pinchMove(touches) {
   grid.style.transform = `translate3d(${gp.tx}px,${gp.ty}px,0) scale(${s})`;
 }
 
+// iOS does not always tell the page when fingers lift (its own gestures can swallow the
+// touchend), so a pinch also finishes on its own: as soon as fewer than two fingers are
+// down, or when no touch has been seen for a moment.
+let touchSeenAt = 0, touchCount = 0;
+['touchstart', 'touchmove', 'touchend', 'touchcancel'].forEach((t) => window.addEventListener(t, (e) => {
+  touchSeenAt = performance.now(); touchCount = e.touches.length;
+}, { passive: true, capture: true }));
+function pinchWatch() {
+  if (!gp) return;
+  const idle = performance.now() - touchSeenAt;
+  if ((touchCount < 2 && idle > 80) || idle > 600) { pinchEnd(); return; }
+  requestAnimationFrame(pinchWatch);
+}
+
 function pinchEnd() {
   if (!gp) return;
   const grid = $('grid'), st = gp;
@@ -953,6 +969,8 @@ function pinchEnd() {
   grid.style.transition = 'transform .3s cubic-bezier(.2,.8,.2,1)';
   grid.style.transform = '';
   setTimeout(() => { if (!gp) { grid.style.transition = ''; grid.style.transformOrigin = ''; } }, 340);
+  localStorage.setItem('gridCols', String(gridCols()));
+  sel.suppressClick = true;
 }
 
 function setupSelection() {
