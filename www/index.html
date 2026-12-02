@@ -180,6 +180,9 @@
         <span id="swiperCount">0 / 100 today</span>
       </div>
       <span class="swiper-left" id="swiperLeft"></span>
+      <button type="button" class="icon-btn" id="swiperShare" aria-label="Share this photo" title="Share">
+        <svg viewBox="0 0 24 24"><path d="M12 3.5v11M8 7.5l4-4 4 4"/><path d="M8.5 10.5H7a2 2 0 0 0-2 2V19a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6.5a2 2 0 0 0-2-2h-1.5"/></svg>
+      </button>
     </div>
     <div class="deck" id="deck"></div>
     <div class="swiper-actions">
@@ -245,7 +248,10 @@
     </div>
   </div>
 
-  <div class="sel-bar hidden" id="selBar" role="toolbar" aria-label="Selected photos"></div>
+  <div class="sel-bar hidden" id="selBar" role="toolbar" aria-label="Selected photos">
+    <div class="sel-info"><span id="selBarCount"></span><button type="button" class="link" id="selBarAll">Select all</button></div>
+    <div class="sel-actions" id="selActions"></div>
+  </div>
 
   <div class="photo-viewer hidden" id="viewer" role="dialog" aria-modal="true" aria-label="Photo">
     <div class="pv-stage" id="pvStage">

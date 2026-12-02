@@ -726,13 +726,13 @@ function selectedPhotos() { return gridList.filter((p) => sel.ids.has(p.id)); }
 
 function renderSelection() {
   document.querySelectorAll('#grid .cell').forEach((c) => c.classList.toggle('sel', sel.ids.has(c.dataset.id)));
-  $('selectBtn').textContent = sel.on ? 'Done' : 'Select';
-  $('selCount').classList.toggle('hidden', !sel.on);
-  $('selectAllBtn').classList.toggle('hidden', !sel.on);
+  $('selectBtn').textContent = sel.on ? 'Cancel' : 'Select';
+  $('selCount').classList.add('hidden');
+  $('selectAllBtn').classList.add('hidden');
   const list = selectedPhotos(), n = list.length;
-  $('selCount').textContent = n ? `${itemWord(n, list)} selected` : 'Tap or drag to select';
-  $('selectAllBtn').textContent = n && n === gridList.length ? 'Deselect all' : 'Select all';
-  const bar = $('selBar');
+  $('selBarCount').textContent = n ? `${itemWord(n, list)} selected` : 'Tap photos or drag across them';
+  $('selBarAll').textContent = n && n === gridList.length ? 'Deselect all' : 'Select all';
+  const bar = $('selBar'), acts = $('selActions');
   bar.classList.toggle('hidden', !sel.on);
   if (!sel.on) return;
   const key = view ? ({ remote: 'remote', pcdups: 'pcdups' }[view.kind] || 'view') : tab;
@@ -747,15 +747,15 @@ function renderSelection() {
   const barKey = key === 'remote' ? `remote:${binName(view?.comp)}` : key;
   if (bar.dataset.tab !== barKey) {
     bar.dataset.tab = barKey;
-    bar.textContent = '';
+    acts.textContent = '';
     actions.forEach(([label, cls, to]) => {
       const b = document.createElement('button');
       b.type = 'button'; b.className = cls; b.textContent = label;
       b.onclick = () => applyToSelected(to);
-      bar.append(b);
+      acts.append(b);
     });
   }
-  bar.querySelectorAll('button').forEach((b) => { b.disabled = !n; });
+  acts.querySelectorAll('button').forEach((b) => { b.disabled = !n; });
 }
 
 // Change many photos at once (one save for all of them).
@@ -858,6 +858,100 @@ function setGridCols(n) {
   if (n === parseInt($('grid').style.getPropertyValue('--cols'), 10)) return;
   $('grid').style.setProperty('--cols', n);
   $('grid').classList.add('fixed-cols');
+  $('grid').classList.toggle('dense', n >= 5);
+  $('grid').classList.toggle('tiny', n >= 7);
+}
+
+/* Pinch the grid like Photos: it scales with the fingers around the photo under them,
+   the photos glide into the new number of columns as it passes each step, and when
+   you let go it settles with that photo where your fingers were. */
+const GRID_GAP = 3;
+let gp = null;
+const pinchMid = (t) => ({ x: (t[0].clientX + t[1].clientX) / 2, y: (t[0].clientY + t[1].clientY) / 2 });
+const pinchSpread = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY) || 1;
+const cellWidth = (W, c) => (W - GRID_GAP * (c - 1)) / c;
+
+function pinchBegin(two) {
+  const grid = $('grid');
+  grid.style.transition = 'none';
+  grid.style.transform = '';
+  const cols = gridCols();
+  setGridCols(cols);
+  const r = grid.getBoundingClientRect();
+  const id = two.idx != null ? gridList[two.idx]?.id : null;
+  const cell = id ? grid.querySelector(`.cell[data-id="${CSS.escape(id)}"]`) : null;
+  const cr = cell?.getBoundingClientRect();
+  gp = {
+    W: grid.clientWidth, top: r.top + window.scrollY, left: r.left, d0: two.d, cols,
+    w0: cellWidth(grid.clientWidth, cols), cell,
+    fx: cr ? (two.m.x - cr.left) / cr.width : 0, fy: cr ? (two.m.y - cr.top) / cr.height : 0,
+    px: two.m.x - r.left, py: two.m.y - r.top, m: two.m, s: 1, tx: 0, ty: 0, ox: 0, oy: 0,
+  };
+}
+
+// Visible photos glide from where they were to their place in the new layout.
+function gridFlip(change) {
+  const grid = $('grid');
+  const local = window.scrollY - gp.top;
+  const cells = [...grid.children].filter((c) => c.classList.contains('cell')
+    && c.offsetTop > local - window.innerHeight && c.offsetTop < local + 2 * window.innerHeight);
+  const before = cells.map((c) => [c.offsetLeft, c.offsetTop, c.offsetWidth]);
+  change();
+  cells.forEach((c, k) => {
+    const [x, y, w] = before[k];
+    const dx = x - c.offsetLeft, dy = y - c.offsetTop, k2 = w / (c.offsetWidth || 1);
+    if (Math.abs(dy) > 3 * window.innerHeight) return;
+    c.style.transition = 'none';
+    c.style.transformOrigin = '0 0';
+    c.style.transform = `translate3d(${dx}px,${dy}px,0) scale(${k2})`;
+  });
+  requestAnimationFrame(() => cells.forEach((c) => {
+    c.style.transition = 'transform .24s cubic-bezier(.2,.8,.2,1)';
+    c.style.transform = '';
+  }));
+  clearTimeout(gridFlip.t);
+  gridFlip.t = setTimeout(() => cells.forEach((c) => { c.style.transition = ''; c.style.transformOrigin = ''; }), 300);
+}
+
+function pinchMove(touches) {
+  if (!gp) return;
+  const grid = $('grid');
+  const m = pinchMid(touches);
+  gp.m = m;
+  const want = gp.w0 * pinchSpread(touches) / gp.d0;            // how big a photo should look now
+  const exact = (gp.W + GRID_GAP) / (want + GRID_GAP);          // columns that size means
+  let cols = gp.cols;
+  if (Math.abs(exact - cols) > 0.62) cols = Math.max(2, Math.min(8, Math.round(exact)));
+  if (cols !== gp.cols) { gp.cols = cols; gridFlip(() => setGridCols(cols)); }
+  let s = want / cellWidth(gp.W, cols);
+  if (s > 1.5) s = 1.5 + (s - 1.5) * 0.25;                       // past the ends it resists
+  if (s < 0.7) s = 0.7 - (0.7 - s) * 0.25;
+  // The point under the fingers stays under the fingers.
+  const ox = gp.cell?.isConnected ? gp.cell.offsetLeft + gp.fx * gp.cell.offsetWidth : gp.px;
+  const oy = gp.cell?.isConnected ? gp.cell.offsetTop + gp.fy * gp.cell.offsetHeight : gp.py;
+  const gridTop = gp.top - window.scrollY;
+  gp.s = s; gp.ox = ox; gp.oy = oy;
+  gp.tx = m.x - gp.left - ox;
+  gp.ty = m.y - gridTop - oy;
+  grid.style.transformOrigin = `${ox}px ${oy}px`;
+  grid.style.transform = `translate3d(${gp.tx}px,${gp.ty}px,0) scale(${s})`;
+}
+
+function pinchEnd() {
+  if (!gp) return;
+  const grid = $('grid'), st = gp;
+  gp = null;
+  // Scroll so the photo under the fingers stays at the same height, then settle to size.
+  const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
+  const target = Math.max(0, Math.min(maxScroll, st.top + st.oy - st.m.y));
+  const delta = target - window.scrollY;
+  window.scrollTo({ top: target, behavior: 'instant' });
+  grid.style.transition = 'none';
+  grid.style.transform = `translate3d(${st.tx}px,${st.ty + delta}px,0) scale(${st.s})`;
+  grid.getBoundingClientRect();
+  grid.style.transition = 'transform .3s cubic-bezier(.2,.8,.2,1)';
+  grid.style.transform = '';
+  setTimeout(() => { if (!gp) { grid.style.transition = ''; grid.style.transformOrigin = ''; } }, 340);
 }
 
 function setupSelection() {
@@ -865,7 +959,7 @@ function setupSelection() {
   if (savedCols) setGridCols(savedCols);
   const grid = $('grid');
   $('selectBtn').onclick = () => setSelecting(!sel.on);
-  $('selectAllBtn').onclick = () => {
+  $('selectAllBtn').onclick = $('selBarAll').onclick = () => {
     const all = sel.ids.size === gridList.length;
     sel.ids = all ? new Set() : new Set(gridList.map((p) => p.id));
     renderSelection();
@@ -911,7 +1005,7 @@ function setupSelection() {
     if (mode === 'two' && e.touches.length >= 2) {
       e.preventDefault();
       const m = mid(e.touches), ratio = spread(e.touches) / two.d;
-      if (Math.abs(ratio - 1) > 0.12) mode = 'pinch';
+      if (Math.abs(ratio - 1) > 0.08) { mode = 'pinch'; pinchBegin(two); pinchMove(e.touches); }
       else if (Math.hypot(m.x - two.m.x, m.y - two.m.y) > 16) {
         if (!sel.on) setSelecting(true);
         mode = 'range';
@@ -922,7 +1016,7 @@ function setupSelection() {
     }
     if (mode === 'pinch' && e.touches.length >= 2) {
       e.preventDefault();
-      setGridCols(Math.round(two.cols / (spread(e.touches) / two.d)));
+      pinchMove(e.touches);
       return;
     }
     if (mode === 'range') {
@@ -947,7 +1041,7 @@ function setupSelection() {
   const end = (e) => {
     clearTimeout(pressTimer);
     if ((mode === 'range' || mode === 'pinch' || mode === 'two') && e.touches.length) return;   // a finger is still down
-    if (mode === 'pinch') { localStorage.setItem('gridCols', String(gridCols())); sel.suppressClick = true; }
+    if (mode === 'pinch') { pinchEnd(); localStorage.setItem('gridCols', String(gridCols())); sel.suppressClick = true; }
     if (mode === 'range') rangeEnd();
     mode = null;
   };
@@ -2024,6 +2118,8 @@ function updateSwiperBar() {
   $('btnUndo').disabled = swipe.history.length === 0;
   const finished = swipe.index >= swipe.queue.length;
   $('btnKeep').disabled = $('btnTrash').disabled = finished;
+  const cur = swipe.queue[swipe.index];
+  $('swiperShare').classList.toggle('hidden', finished || !cur || !!cur.remote);
 }
 
 function infoText(p) {
@@ -3558,6 +3654,10 @@ function bind() {
   $('btnKeep').onclick = () => decide('kept');
   $('btnTrash').onclick = () => decide('trash');
   $('btnUndo').onclick = undo;
+  $('swiperShare').onclick = () => {
+    const p = swipe.queue[swipe.index];
+    if (p && !p.remote) openShare([p]);
+  };
   window.addEventListener('popstate', () => { closeSwiper(true); closePairs(true, { ask: false }); });
   $('pairsClose').onclick = () => closePairs();
   $('pairsUndo').onclick = undoPair;
