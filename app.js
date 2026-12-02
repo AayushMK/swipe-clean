@@ -1203,7 +1203,6 @@ function renderPeople() {
 function setupFindAndShare() {
   $('viewClose').onclick = closeView;
   $('dupBtn').onclick = () => showDuplicates();
-  $('viewerShare').onclick = () => { if (pv.p) openShare([pv.p]); };
   $('viewerSimilar').onclick = () => { if (pv.p) showSimilar(pv.p); };
   $('viewerSimilar').classList.toggle('hidden', !NATIVE);
   $('shareMedia').onclick = () => doShare(false);
@@ -1668,7 +1667,7 @@ function cxMedia(p) {
     box.append(play);
   } else {
     Promise.resolve(loadFull(p)).then((u) => { if (u && img.isConnected) img.src = u; });
-    box.onclick = () => openViewer(p, { readOnly: true });
+    box.onclick = () => openViewer(p, { readOnly: true, from: box });
   }
   return box;
 }
@@ -2109,23 +2108,24 @@ async function playRemoteCard(card, p) {
 
 function updateMuteBadge(card) {
   const b = card.querySelector('.vplay');
-  if (b) b.textContent = swipe.muted ? '🔇 Tap for sound' : '🔊 Sound on';
+  if (b) b.textContent = '▶ Tap to watch with sound';
 }
 
-// Tap on a video card: play if paused, otherwise toggle sound.
+// Tap on a card: open it full size, like Photos. A playing video carries on from the same moment, with sound.
 function tapCard(card) {
   const v = card.querySelector('video');
   const cur = swipe.queue[swipe.index];
   if (!v && cur?.remote && isVideo(cur) && cur.id === card.dataset.id) { playRemoteCard(card, cur); return; }
   if (!v) {   // photo: open it full size
     const p = swipe.queue[swipe.index];
-    if (p && p.id === card.dataset.id) openViewer(p, { fromSwipe: true });
+    if (p && p.id === card.dataset.id) openViewer(p, { fromSwipe: true, from: card });
     return;
   }
-  if (v.paused) { v.play().catch(() => {}); updateMuteBadge(card); return; }
-  swipe.muted = !swipe.muted;
-  v.muted = swipe.muted;
-  updateMuteBadge(card);
+  const p = swipe.queue[swipe.index];
+  if (!p || p.id !== card.dataset.id) return;
+  const at = v.currentTime || 0;
+  v.pause();
+  openViewer(p, { fromSwipe: true, from: card, startAt: at });
 }
 
 function renderDeck() {
@@ -2394,18 +2394,31 @@ async function undo() {
   renderDeck();
 }
 
-/* ---------- Viewer for kept / deleted photos ---------- */
-
 /* ---------- Full-size viewer ----------
-   Works like the Photos app: the picture fills a black screen, pinch or double-tap to
-   zoom (up to the photo's real pixels), drag to look around, swipe down to close, tap
-   to hide the controls. Pictures sharpen in steps: thumbnail → screen size → 4096 px. */
+   Works like the iPhone Photos app:
+   - opens by growing out of the thumbnail you tapped and shrinks back into it when closed;
+   - the picture fills a black screen; pinch or double-tap to zoom (up to the photo's real
+     pixels), drag to look around, swipe sideways for the next one, swipe down to close,
+     swipe up (or ⓘ) for details, tap to hide the controls;
+   - a strip of thumbnails along the bottom to scrub through, glass buttons, the date on top;
+   - videos get Photos' player: play / pause, a scrubber with times, and a sound button.
+   Pictures sharpen in steps: thumbnail → screen size → 4096 px. */
 
 const DETAIL_PX = 4096;
 const pv = {
-  p: null, fromSwipe: false, urls: [],
+  p: null, fromSwipe: false, urls: [], list: [], i: 0, info: false, muted: false, closing: false,
   s: 1, tx: 0, ty: 0, w: 0, h: 0, max: 3,   // scale, position of the image's top-left, fitted size
 };
+const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+const PV_ICONS = {
+  share: '<path d="M12 3.5v11M8 7.5l4-4 4 4"/><path d="M8.5 10.5H7a2 2 0 0 0-2 2V19a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6.5a2 2 0 0 0-2-2h-1.5"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6"/><circle cx="12" cy="7.6" r=".6" fill="currentColor"/>',
+  trash: '<path d="M4 6.5h16M9.5 6.5V4.8c0-.7.6-1.3 1.3-1.3h2.4c.7 0 1.3.6 1.3 1.3v1.7M6.5 6.5l.9 12.6c.1 1 .9 1.9 2 1.9h5.2c1.1 0 1.9-.9 2-1.9l.9-12.6"/><path d="M10 10.5v6.5M14 10.5v6.5"/>',
+  keep: '<circle cx="12" cy="12" r="9"/><path d="M8 12.3l2.7 2.7L16.2 9.5"/>',
+  review: '<path d="M9 14.5L4.5 10 9 5.5"/><path d="M4.5 10H15a4.5 4.5 0 0 1 0 9h-3"/>',
+};
+const pvIcon = (name) => `<svg viewBox="0 0 24 24" aria-hidden="true">${PV_ICONS[name]}</svg>`;
 
 async function detailUrl(p) {
   if (p.remote) return isVideo(p) ? null : remoteImage(p, 4096);
@@ -2422,16 +2435,22 @@ async function detailUrl(p) {
 
 function pvStageSize() { const r = $('pvStage').getBoundingClientRect(); return { W: r.width, H: r.height }; }
 
-// Size the image to fit the screen; zoom happens on top of this with a transform.
-function pvFit(natW, natH) {
-  const img = $('viewerImg');
+// Where a picture of natW × natH sits when fitted to the screen.
+function pvFitRect(natW, natH) {
   const { W, H } = pvStageSize();
-  if (!natW || !natH) return;
   const k = Math.min(W / natW, H / natH);
-  pv.w = natW * k; pv.h = natH * k;
+  return { left: (W - natW * k) / 2, top: (H - natH * k) / 2, width: natW * k, height: natH * k };
+}
+
+// Size the image to fit the screen; zoom happens on top of this with a transform.
+function pvFit(natW, natH, animate = false) {
+  const img = $('viewerImg');
+  if (!natW || !natH) return;
+  const r = pvFitRect(natW, natH);
+  pv.w = r.width; pv.h = r.height;
   img.style.width = pv.w + 'px'; img.style.height = pv.h + 'px';
-  pv.s = 1; pv.tx = (W - pv.w) / 2; pv.ty = (H - pv.h) / 2;
-  pvApply(false);
+  pv.s = 1; pv.tx = r.left; pv.ty = r.top;
+  pvApply(animate);
 }
 
 function pvSetMax(natW) {
@@ -2462,7 +2481,65 @@ function pvZoomAt(s, x, y, animate) {
   pvApply(animate);
 }
 
-function pvToggleChrome() { $('viewer').classList.toggle('bare'); }
+const pvShowingVideo = () => !$('viewerVideo').classList.contains('hidden');
+
+function pvToggleChrome() {
+  if (pv.info) { pvCloseInfo(); return; }
+  $('viewer').classList.toggle('bare');
+}
+
+/* --- Opening and closing: the picture flies between its thumbnail and the full screen --- */
+
+function pvFly(url, from, to) {
+  return new Promise((resolve) => {
+    const el = document.createElement('div');
+    el.className = 'pv-fly';
+    el.style.backgroundImage = `url("${url}")`;
+    const place = (r) => Object.assign(el.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px', borderRadius: r.radius || '0px' });
+    place(from);
+    document.body.append(el);
+    el.getBoundingClientRect();
+    el.classList.add('go');
+    place(to);
+    let done = false;
+    const end = () => { if (!done) { done = true; resolve(el); } };
+    el.addEventListener('transitionend', end, { once: true });
+    setTimeout(end, 420);
+  });
+}
+
+// The thumbnail (grid cell or swipe card) a photo should fly back into, if it's on screen.
+function pvHome(p) {
+  const id = CSS.escape(p.id);
+  const el = pv.fromSwipe ? document.querySelector(`#deck .card[data-id="${id}"]:not(.back)`)
+    : document.querySelector(`#grid .cell[data-id="${id}"]`);
+  if (!el || el.closest('.hidden')) return null;
+  const r = el.getBoundingClientRect();
+  if (r.bottom < 0 || r.top > innerHeight || !r.width) return null;
+  if (pv.fromSwipe) {   // the card shows the whole picture: fly to where it sits inside the card
+    const w = p.width, h = p.height;
+    if (!w || !h) return null;
+    const k = Math.min(r.width / w, r.height / h);
+    return { left: r.left + (r.width - w * k) / 2, top: r.top + (r.height - h * k) / 2, width: w * k, height: h * k };
+  }
+  return { left: r.left, top: r.top, width: r.width, height: r.height, radius: getComputedStyle(el).borderRadius };
+}
+
+// Where the picture is on screen right now (zoomed, dragged or playing).
+function pvShownRect() {
+  if (pvShowingVideo()) {
+    const v = $('viewerVideo'), r = v.getBoundingClientRect();
+    const vw = v.videoWidth || pv.p?.width, vh = v.videoHeight || pv.p?.height;
+    if (!vw || !vh) return null;
+    const k = Math.min(r.width / vw, r.height / vh);
+    return { left: r.left + (r.width - vw * k) / 2, top: r.top + (r.height - vh * k) / 2, width: vw * k, height: vh * k };
+  }
+  if (!pv.w) return null;
+  const st = $('pvStage').getBoundingClientRect();
+  return { left: st.left + pv.tx, top: st.top + pv.ty, width: pv.w * pv.s, height: pv.h * pv.s };
+}
+
+/* --- Gestures --- */
 
 function setupViewerGestures() {
   const stage = $('pvStage'), viewer = $('viewer');
@@ -2472,16 +2549,18 @@ function setupViewerGestures() {
   const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 
   stage.addEventListener('touchstart', (e) => {
-    if (!$('viewerVideo').classList.contains('hidden')) return;   // video: let its controls work
+    if (pv.closing) return;
     e.preventDefault();
     const ts = [...e.touches].map(pt);
     moved = false;
+    if (pv.info) { mode = 'info'; start = { p: ts[0] }; return; }
     if (ts.length >= 2) {
+      if (pvShowingVideo()) { mode = null; return; }
       mode = 'pinch';
       start = { d: dist(ts[0], ts[1]), m: mid(ts[0], ts[1]), s: pv.s, tx: pv.tx, ty: pv.ty };
     } else {
       mode = pv.s > 1.01 ? 'pan' : 'maybe-close';
-      start = { p: ts[0], tx: pv.tx, ty: pv.ty, t: performance.now() };
+      start = { p: ts[0], tx: pv.tx, ty: pv.ty, t: performance.now(), dx: 0, dy: 0 };
     }
   }, { passive: false });
 
@@ -2504,24 +2583,39 @@ function setupViewerGestures() {
     if (!ts.length) return;
     const dx = ts[0].x - start.p.x, dy = ts[0].y - start.p.y;
     if (Math.hypot(dx, dy) > 8) moved = true;
+    if (mode === 'info') { start.dy = dy; return; }
     if (mode === 'pan') {
       pv.tx = start.tx + dx; pv.ty = start.ty + dy;
       pvApply(false);
-    } else if (mode === 'maybe-close' && moved && !start.axis) {
-      start.axis = Math.abs(dx) > Math.abs(dy) ? 'nav' : 'close';
+      return;
     }
-    if (mode === 'maybe-close' && start.axis === 'nav') {
+    if (mode !== 'maybe-close' || !moved) return;
+    if (!start.axis) start.axis = Math.abs(dx) > Math.abs(dy) ? 'nav' : dy < 0 ? 'up' : 'close';
+    start.dx = dx; start.dy = dy;
+    if (start.axis === 'nav') {
       // Sideways: the photo follows the finger; past the first/last photo it resists.
       const atEnd = (dx < 0 && pv.i >= pv.list.length - 1) || (dx > 0 && pv.i <= 0);
       stage.style.transition = 'none';
       stage.style.transform = `translate3d(${atEnd ? dx * 0.3 : dx}px,0,0)`;
-    } else if (mode === 'maybe-close' && start.axis === 'close') {
-      // Swipe down to close, like Photos: the picture follows the finger and the black fades.
+    } else if (start.axis === 'up') {
+      stage.style.transition = 'none';
+      stage.style.transform = `translate3d(0,${Math.max(-140, dy * 0.5)}px,0)`;
+    } else {
+      // Swipe down to close: the picture follows the finger, shrinks, and the black fades.
       const d = Math.max(0, dy);
-      pv.tx = start.tx + dx * 0.4; pv.ty = start.ty + d;
-      pvApply(false, false);
-      viewer.style.backgroundColor = `rgba(0,0,0,${Math.max(0.2, 1 - d / 400)})`;
-      viewer.classList.add('bare');
+      const k = Math.max(0.55, 1 - d / 900);
+      viewer.style.backgroundColor = `rgba(0,0,0,${Math.max(0, 1 - d / 320)})`;
+      viewer.classList.add('bare', 'dragging');
+      if (pvShowingVideo()) {
+        const v = $('viewerVideo');
+        v.style.transition = 'none';
+        v.style.transform = `translate3d(${dx}px,${d}px,0) scale(${k})`;
+      } else {
+        pv.s = k;
+        pv.tx = start.tx + dx + pv.w * (1 - k) / 2;
+        pv.ty = start.ty + d + pv.h * (1 - k) / 2;
+        pvApply(false, false);
+      }
     }
   }, { passive: false });
 
@@ -2529,17 +2623,21 @@ function setupViewerGestures() {
     if (!mode) return;
     if (e.touches.length) {   // one finger lifted mid-pinch: carry on panning with the other
       mode = pv.s > 1.01 ? 'pan' : 'maybe-close';
-      start = { p: pt(e.touches[0]), tx: pv.tx, ty: pv.ty, t: performance.now() };
+      start = { p: pt(e.touches[0]), tx: pv.tx, ty: pv.ty, t: performance.now(), dx: 0, dy: 0 };
       return;
     }
     const was = mode; mode = null;
+    if (was === 'info') {
+      if (!moved || start.dy > 30) pvCloseInfo();
+      return;
+    }
     if (was === 'pinch') {
       if (pv.s < 1) { pv.s = 1; }
       pvApply(true);
       return;
     }
     if (was === 'maybe-close' && moved && start.axis === 'nav') {
-      const dx = (e.changedTouches[0]?.clientX ?? start.p.x) - start.p.x;
+      const dx = start.dx;
       const dt = performance.now() - start.t;
       const dir = dx < 0 ? 1 : -1;
       const far = Math.abs(dx) > stage.clientWidth * 0.22 || (Math.abs(dx) > 40 && Math.abs(dx) / dt > 0.45);
@@ -2553,15 +2651,26 @@ function setupViewerGestures() {
       }
       return;
     }
+    if (was === 'maybe-close' && moved && start.axis === 'up') {
+      stage.style.transition = 'transform .22s cubic-bezier(.2,.8,.2,1)';
+      stage.style.transform = '';
+      if (start.dy < -50) pvOpenInfo();
+      return;
+    }
     if (was === 'maybe-close' && moved) {
-      const dy = pv.ty - start.ty;
+      viewer.classList.remove('dragging');
+      if (start.dy > 90) { closeViewer(); return; }
       viewer.style.backgroundColor = '';
-      if (dy > 110) { closeViewer(); return; }
       viewer.classList.remove('bare');
-      pv.tx = start.tx; pv.ty = start.ty; pvApply(true);
+      if (pvShowingVideo()) {
+        const v = $('viewerVideo');
+        v.style.transition = 'transform .26s cubic-bezier(.2,.8,.2,1)';
+        v.style.transform = '';
+      } else { pv.s = 1; pv.tx = start.tx; pv.ty = start.ty; pvApply(true); }
       return;
     }
     if (moved) { pvApply(true); return; }
+    if (pvShowingVideo()) { pvToggleChrome(); return; }   // videos: a tap shows / hides the player
     // A tap: two quick taps zoom, one tap shows/hides the controls.
     const now = performance.now(), at = start.p;
     if (now - lastTap < 300 && lastTapAt && dist(at, lastTapAt) < 40) {
@@ -2577,36 +2686,49 @@ function setupViewerGestures() {
   // Computer: scroll wheel / trackpad pinch zooms at the pointer, double-click toggles, drag pans.
   stage.addEventListener('wheel', (e) => {
     e.preventDefault();
+    if (pvShowingVideo() || pv.info) return;
     loadDetail();
     pvZoomAt(pv.s * Math.exp(-e.deltaY / 300), e.clientX, e.clientY, false);
   }, { passive: false });
   stage.addEventListener('dblclick', (e) => {
+    if (pvShowingVideo() || pv.info) return;
     if (pv.s > 1.01) { pv.s = 1; pvApply(true); } else { loadDetail(); pvZoomAt(2.5, e.clientX, e.clientY, true); }
   });
   let drag = null;
   stage.addEventListener('pointerdown', (e) => {
-    if (e.pointerType !== 'mouse' || pv.s <= 1.01) return;
+    if (e.pointerType !== 'mouse') return;
+    if (pv.s <= 1.01) { drag = { click: true, x: e.clientX, y: e.clientY }; return; }
     drag = { x: e.clientX, y: e.clientY, tx: pv.tx, ty: pv.ty };
     stage.setPointerCapture(e.pointerId);
   });
   stage.addEventListener('pointermove', (e) => {
-    if (!drag) return;
+    if (!drag || drag.click) return;
     pv.tx = drag.tx + e.clientX - drag.x; pv.ty = drag.ty + e.clientY - drag.y; pvApply(false);
   });
-  stage.addEventListener('pointerup', () => { drag = null; });
+  stage.addEventListener('pointerup', (e) => {
+    // A mouse click (not a drag) on a video plays / pauses it, like Photos on a Mac.
+    if (drag?.click && pvShowingVideo() && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 5) pvPlayPause();
+    drag = null;
+  });
 
-  $('viewerClose').onclick = closeViewer;
+  $('viewerClose').onclick = () => closeViewer();
   window.addEventListener('resize', () => {
     if (viewer.classList.contains('hidden')) return;
     const img = $('viewerImg');
     pvFit(img.naturalWidth || pv.p?.width, img.naturalHeight || pv.p?.height);
+    if (pv.info) pvPlaceForInfo();
   });
   document.addEventListener('keydown', (e) => {
     if (viewer.classList.contains('hidden')) return;
-    if (e.key === 'Escape') closeViewer();
+    if (e.key === 'Escape') { if (pv.info) pvCloseInfo(); else closeViewer(); }
     else if (e.key === 'ArrowRight') pvGo(1);
     else if (e.key === 'ArrowLeft') pvGo(-1);
+    else if (e.key === ' ' && pv.p && isVideo(pv.p)) { e.preventDefault(); pvPlayPause(); }
+    else if (e.key === 'i') pv.info ? pvCloseInfo() : pvOpenInfo();
   });
+
+  setupStrip();
+  setupPlayer();
 }
 
 // Swap in a sharper picture without moving anything on screen.
@@ -2621,6 +2743,7 @@ function pvShow(url, token) {
       img.src = url;
       if (first) pvFit(probe.naturalWidth, probe.naturalHeight);
       pvSetMax(probe.naturalWidth);
+      if (pv.info) pvPlaceForInfo();
       resolve(true);
     };
     probe.onerror = () => resolve(false);
@@ -2639,16 +2762,45 @@ async function loadDetail() {
 
 // The viewer moves through a list: what's left to review (from the swipe view) or the
 // photos in the current tab (Kept / Deleted). Swipe left for the next one, right for the previous.
-async function openViewer(p, { fromSwipe = false, readOnly = false } = {}) {
+// `from` is the thumbnail that was tapped; the picture grows out of it.
+async function openViewer(p, { fromSwipe = false, readOnly = false, from = null, startAt = 0 } = {}) {
   pv.fromSwipe = fromSwipe;
+  pv.startAt = { id: p.id, t: startAt };
   pv.readOnly = readOnly;
   pv.list = readOnly ? [p] : fromSwipe ? swipe.queue.slice(swipe.index) : [...gridList];
   pv.i = Math.max(0, pv.list.findIndex((x) => x.id === p.id));
   pv.cache = new Map();
+  pv.info = false; pv.closing = false;
   const viewer = $('viewer');
-  viewer.classList.remove('hidden', 'bare');
+  viewer.classList.remove('hidden', 'bare', 'info', 'leaving', 'dragging');
   viewer.style.backgroundColor = '';
+
+  const fromEl = from?.querySelector?.('img') || from;
+  const thumb = fromEl?.currentSrc || fromEl?.src || thumbUrlNow(p);
+  const src = from?.getBoundingClientRect?.();
+  if (!src || !src.width || !thumb || !p.width || !p.height || reducedMotion()) { pvLoad(0); return; }
+
+  // Grow out of the thumbnail: the black fades in while the picture flies to its place.
+  viewer.classList.add('hold', 'entering');
+  viewer.getBoundingClientRect();
   pvLoad(0);
+  viewer.classList.remove('entering');
+  const to = pvFitRect(p.width, p.height);
+  let r = { left: src.left, top: src.top, width: src.width, height: src.height, radius: getComputedStyle(fromEl).borderRadius };
+  if (from.closest?.('.card')) {   // a swipe card shows the whole picture inside it
+    const k = Math.min(src.width / p.width, src.height / p.height);
+    r = { left: src.left + (src.width - p.width * k) / 2, top: src.top + (src.height - p.height * k) / 2, width: p.width * k, height: p.height * k };
+  }
+  const el = await pvFly(thumb, r, to);
+  viewer.classList.remove('hold');
+  pvFadeAway(el);
+}
+
+function pvFadeAway(el) {
+  el.classList.remove('go');
+  el.style.transition = 'opacity .16s';
+  el.style.opacity = '0';
+  setTimeout(() => el.remove(), 180);
 }
 
 // URL for a photo's screen-size picture, shared by the viewer and its neighbours.
@@ -2656,6 +2808,19 @@ function pvUrlFor(p) {
   if (pv.fromSwipe) return fullUrl(p);
   if (!pv.cache.has(p.id)) pv.cache.set(p.id, loadFull(p));
   return pv.cache.get(p.id);
+}
+
+// Title like Photos: "Today" / "Yesterday" / "Tuesday" / "12 March 2024", the time under it.
+function pvTitle(p) {
+  if (!p.taken) return { day: p.name || '', time: '' };
+  const d = new Date(p.taken), now = new Date();
+  const midnight = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((midnight(now) - midnight(d)) / 864e5);
+  const day = days === 0 ? 'Today' : days === 1 ? 'Yesterday'
+    : days > 1 && days < 7 ? d.toLocaleDateString(undefined, { weekday: 'long' })
+    : d.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
+  const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  return { day, time };
 }
 
 // Show pv.list[pv.i]. dir = +1 / -1 slides it in from the right / left.
@@ -2666,16 +2831,22 @@ async function pvLoad(dir) {
   pv.p = p; pv.token = Symbol('view'); pv.w = 0; pv.s = 1;
   detailRequested = false;
   const token = pv.token;
-  vid.pause(); vid.removeAttribute('src');
+  vid.pause(); vid.removeAttribute('src'); vid.load();
+  vid.style.transform = ''; vid.style.transition = '';
   img.removeAttribute('src'); img.style.transform = '';
   img.classList.remove('hidden'); vid.classList.add('hidden');
+  $('pvLoading').classList.add('hidden');
+  $('pvBigPlay').classList.add('hidden');
 
-  const extra = p.status === 'trash'
-    ? ` · deleted ${fmtDate(p.trashedAt)} · ${plural(daysLeft(p), 'day')} left`
-    : p.status === 'kept' ? ` · kept ${fmtDate(p.reviewedAt)}` : '';
-  const count = pv.list.length > 1 ? `${pv.i + 1} of ${pv.list.length}\n` : '';
-  $('viewerMeta').textContent = `${count}${p.name ? p.name + ' · ' : ''}${infoText(p)}${extra}`;
+  const t = pvTitle(p);
+  $('pvDay').textContent = t.day;
+  $('pvTime').textContent = p.status === 'trash' && !pv.fromSwipe && !p.remote
+    ? `${plural(daysLeft(p), 'day')} left` : t.time;
   pvActions(p);
+  pvRenderStrip();
+  $('pvPlayer').classList.toggle('hidden', !isVideo(p));
+  pvSyncPlayer(true);
+  if (pv.info) pvFillInfo();
 
   // Slide the new photo in from the side it came from.
   stage.style.transition = 'none';
@@ -2689,14 +2860,21 @@ async function pvLoad(dir) {
   [pv.list[pv.i + 1], pv.list[pv.i - 1]].forEach((n) => { if (n && !isVideo(n)) pvUrlFor(n); });
 
   if (isVideo(p)) {
-    const u = await pvUrlFor(p);
+    // The still picture first, then the video takes its place (after a moment, so
+    // scrubbing through the strip doesn't start loading every video it passes).
+    // (iPhone thumbnails are square crops, so there the video simply appears.)
+    if (p.width && p.height) pvFit(p.width, p.height);
+    const poster = p.remote ? await remoteImage(p, 1024) : NATIVE ? null : thumbUrlNow(p);
     if (token !== pv.token) return;
-    if (u) {
-      vid.poster = thumbUrlNow(p) || '';
-      vid.src = u;
-      vid.classList.remove('hidden'); img.classList.add('hidden');
-      vid.play().catch(() => {});
+    if (poster) await pvShow(poster, token);
+    if (pv.scrubbing) await new Promise((r) => setTimeout(r, 250));
+    if (token !== pv.token) return;
+    // A big video on a computer waits for a tap on play, like the swipe cards do.
+    if (p.remote && !remoteVideoCache.get(p.id)?.path && (p.size || 0) > AUTO_VIDEO) {
+      $('pvBigPlay').classList.remove('hidden');
+      return;
     }
+    pvStartVideo(p, token, { auto: true });
     return;
   }
   // Sharpen in steps; each step replaces the picture in place.
@@ -2706,6 +2884,38 @@ async function pvLoad(dir) {
   if (thumb) await pvShow(thumb, token);
   await pvShow(await pvUrlFor(p), token);
   if (token === pv.token) loadDetail();
+}
+
+async function pvStartVideo(p, token = pv.token, { auto = false } = {}) {
+  const img = $('viewerImg'), vid = $('viewerVideo'), loading = $('pvLoading');
+  $('pvBigPlay').classList.add('hidden');
+  loading.classList.remove('hidden');
+  loading.querySelector('span').textContent = '';
+  let u;
+  if (p.remote) {
+    u = await remoteVideo(p, {
+      ask: !auto || (p.size || 0) > AUTO_VIDEO,
+      onProgress: (f) => { if (token === pv.token) loading.querySelector('span').textContent = `${Math.round(f * 100)}%`; },
+    });
+  } else u = await pvUrlFor(p);
+  if (token !== pv.token) return;
+  loading.classList.add('hidden');
+  if (!u) { if (p.remote) $('pvBigPlay').classList.remove('hidden'); return; }
+  vid.poster = img.getAttribute('src') || '';
+  vid.src = u;
+  vid.muted = pv.muted;
+  if (pv.startAt?.id === p.id && pv.startAt.t > 0.3) {
+    const t = pv.startAt.t;
+    vid.addEventListener('loadedmetadata', () => { try { vid.currentTime = t; } catch {} }, { once: true });
+  }
+  pv.startAt = null;
+  vid.classList.remove('hidden'); img.classList.add('hidden');
+  vid.play().catch(() => {
+    // Some browsers only start videos silently on their own; start muted rather than not at all.
+    vid.muted = true;
+    vid.play().catch(() => {});
+    pvSyncPlayer();
+  });
 }
 
 // Move to the next (+1) or previous (-1) photo. Returns false at either end.
@@ -2736,61 +2946,322 @@ function pvSyncDeck() {
   }
 }
 
+/* --- Bottom toolbar: Share on the left, a glass pill in the middle, Delete on the right --- */
+
 function pvActions(p) {
-  const actions = $('viewerActions');
-  actions.textContent = '';
-  const add = (label, cls, fn) => {
+  const bar = $('viewerActions');
+  bar.textContent = '';
+  const make = ({ icon, text, label, cls = '', fn, after = true }) => {
     const b = document.createElement('button');
-    b.type = 'button'; b.textContent = label; b.className = cls;
+    b.type = 'button';
+    b.className = 'pv-btn ' + cls + (text ? ' text' : '');
+    b.setAttribute('aria-label', label || text);
+    b.innerHTML = icon ? pvIcon(icon) : '';
+    if (text) b.append(text);
     b.onclick = async () => {
       if (b.disabled) return;
+      if (!after) { fn(); return; }
       b.disabled = true;
       await fn();
       if (!pv.fromSwipe) render();
       pvAfterAction();
     };
-    actions.append(b);
+    return b;
   };
-  $('viewerShare').classList.toggle('hidden', !!p.remote);
-  $('viewerSimilar').classList.toggle('hidden', !NATIVE || !!p.remote);
-  if (pv.readOnly) return;
-  if (p.remote && !pv.fromSwipe) {
-    add(`Move to ${binName(p.remote.comp)} on ${p.remote.comp.name}`, 'trash', async () => { await deleteMixed([p], { confirmFirst: false }); });
-    return;
-  }
-  if (pv.fromSwipe) {
+  const info = make({ icon: 'info', label: 'Info', fn: () => (pv.info ? pvCloseInfo() : pvOpenInfo()), after: false });
+  const share = p.remote ? null : make({ icon: 'share', label: 'Share', fn: () => openShare([p]), after: false });
+  let left = share, mid = [info], right = null;
+
+  if (pv.readOnly) {
+    // just looking
+  } else if (p.remote && !pv.fromSwipe) {
+    right = make({ icon: 'trash', label: `Move to ${binName(p.remote.comp)} on ${p.remote.comp.name}`, cls: 'red', fn: async () => { await deleteMixed([p], { confirmFirst: false }); } });
+  } else if (pv.fromSwipe) {
     const decideHere = (status) => async () => { pvSyncDeck(); await decide(status); };
-    add('✕ Delete', 'decide trash', decideHere('trash'));
-    add('✓ Keep', 'decide keep', decideHere('kept'));
+    mid = [make({ icon: 'keep', label: 'Keep', cls: 'green', fn: decideHere('kept') }), info];
+    right = make({ icon: 'trash', label: 'Delete', cls: 'red', fn: decideHere('trash') });
   } else if (p.status === 'trash') {
-    add('Restore', 'keep', () => setStatus(p, 'kept'));
-    add('Back to To review', '', () => setStatus(p, 'pending'));
-    add(NATIVE ? 'Delete from phone now' : 'Delete forever', 'trash', async () => {
+    left = make({ text: 'Delete', label: NATIVE ? 'Delete from phone now' : 'Delete forever', cls: 'red', fn: async () => {
       if (await removeForever([p.id])) deletedToast(`Deleted ${itemWord(1, [p])}`);
       else toast('Not deleted');
-    });
+    } });
+    right = make({ text: 'Recover', label: 'Recover: move back to Kept', cls: 'accent', fn: () => setStatus(p, 'kept') });
   } else if (p.status === 'pending') {
-    add('✕ Delete', 'decide trash', async () => { await setStatus(p, 'trash'); bumpToday(1); });
-    add('✓ Keep', 'decide keep', async () => { await setStatus(p, 'kept'); bumpToday(1); });
+    mid = [make({ icon: 'keep', label: 'Keep', cls: 'green', fn: async () => { await setStatus(p, 'kept'); bumpToday(1); } }), info];
+    right = make({ icon: 'trash', label: 'Delete', cls: 'red', fn: async () => { await setStatus(p, 'trash'); bumpToday(1); } });
   } else {
-    add('Move to Deleted', 'trash', () => setStatus(p, 'trash'));
-    add('Back to To review', '', () => setStatus(p, 'pending'));
+    mid = [make({ icon: 'review', label: 'Back to To review', fn: () => setStatus(p, 'pending') }), info];
+    right = make({ icon: 'trash', label: 'Move to Deleted', cls: 'red', fn: () => setStatus(p, 'trash') });
   }
+  const slot = (b) => b || Object.assign(document.createElement('span'), { className: 'pv-slot' });
+  const pill = document.createElement('div');
+  pill.className = 'pv-pill';
+  pill.append(...mid);
+  bar.append(slot(left), pill, slot(right));
+  $('viewerSimilar').classList.toggle('hidden', !NATIVE || !!p.remote);
 }
 
-function closeViewer() {
+/* --- Thumbnail strip: tap one to jump to it, or drag along it to scrub --- */
+
+const STRIP_STEP = 32;    // each thumbnail, plus its 1px gap
+function pvRenderStrip() {
+  const strip = $('pvStrip');
+  strip.classList.toggle('hidden', pv.list.length < 2);
+  if (pv.list.length < 2) return;
+  const a = Math.max(0, pv.i - 30), b = Math.min(pv.list.length, pv.i + 31);
+  const row = document.createElement('div');
+  row.className = 'pv-strip-row';
+  for (let j = a; j < b; j++) {
+    const q = pv.list[j];
+    const t = document.createElement('div');
+    t.className = 'pv-th' + (j === pv.i ? ' cur' : '') + (isVideo(q) ? ' vid' : '');
+    t.dataset.j = j;
+    const u = thumbUrlNow(q);
+    if (u) t.style.backgroundImage = `url("${u}")`;
+    else loadThumb(q).then((u2) => { if (u2) t.style.backgroundImage = `url("${u2}")`; });
+    row.append(t);
+  }
+  // Keep the current one in the middle of the screen.
+  row.style.transform = `translateX(${-((pv.i - a) * STRIP_STEP + 4 + 32)}px)`;
+  strip.replaceChildren(row);
+}
+
+function setupStrip() {
+  const strip = $('pvStrip');
+  let sd = null;
+  strip.addEventListener('pointerdown', (e) => {
+    sd = { x: e.clientX, i: pv.i, moved: false };
+    pv.scrubbing = true;
+    strip.setPointerCapture(e.pointerId);
+  });
+  strip.addEventListener('pointermove', (e) => {
+    if (!sd) return;
+    const dx = e.clientX - sd.x;
+    if (Math.abs(dx) > 4) sd.moved = true;
+    const j = Math.max(0, Math.min(pv.list.length - 1, sd.i - Math.round(dx / STRIP_STEP)));
+    if (j !== pv.i) { pv.i = j; pvLoad(0); }
+  });
+  const up = (e) => {
+    if (!sd) return;
+    if (!sd.moved) {
+      const t = document.elementFromPoint(e.clientX, e.clientY)?.closest('.pv-th');
+      const j = t ? +t.dataset.j : pv.i;
+      if (j !== pv.i) { pv.i = j; pvLoad(0); }
+    }
+    sd = null;
+    pv.scrubbing = false;
+  };
+  strip.addEventListener('pointerup', up);
+  strip.addEventListener('pointercancel', () => { sd = null; pv.scrubbing = false; });
+}
+
+/* --- Video player: play / pause, scrubber with times, sound --- */
+
+function fmtClock(s) {
+  s = Math.max(0, Math.round(s || 0));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+}
+
+function pvSyncPlayer(reset = false) {
+  const v = $('viewerVideo');
+  const d = (isFinite(v.duration) && v.duration) || pv.p?.duration || 0;
+  const t = reset ? 0 : v.currentTime || 0;
+  $('pvFill').style.transform = `scaleX(${d ? Math.min(1, t / d) : 0})`;
+  $('pvKnob').style.left = `${d ? Math.min(100, (t / d) * 100) : 0}%`;
+  $('pvCur').textContent = fmtClock(t);
+  $('pvRem').textContent = '-' + fmtClock(d - t);
+  const playing = !reset && !v.paused && !v.ended && !!v.getAttribute('src');
+  $('pvPlay').classList.toggle('playing', playing);
+  $('pvPlay').setAttribute('aria-label', playing ? 'Pause' : 'Play');
+  $('pvMute').classList.toggle('muted', v.muted || pv.muted);
+  $('pvMute').setAttribute('aria-label', v.muted ? 'Turn sound on' : 'Turn sound off');
+}
+
+function pvPlayPause() {
+  const v = $('viewerVideo');
+  if (!pv.p || !isVideo(pv.p)) return;
+  if (!v.getAttribute('src')) { pvStartVideo(pv.p); return; }
+  if (v.ended) v.currentTime = 0;
+  if (v.paused) v.play().catch(() => {}); else v.pause();
+}
+
+function setupPlayer() {
+  const v = $('viewerVideo'), track = $('pvTrack');
+  let raf = 0;
+  const tick = () => { pvSyncPlayer(); raf = !v.paused && !v.ended ? requestAnimationFrame(tick) : 0; };
+  ['play', 'playing'].forEach((ev) => v.addEventListener(ev, () => { if (!raf) raf = requestAnimationFrame(tick); }));
+  ['pause', 'ended', 'loadedmetadata', 'volumechange', 'seeked', 'emptied'].forEach((ev) => v.addEventListener(ev, () => pvSyncPlayer()));
+  v.addEventListener('ended', () => $('viewer').classList.remove('bare'));   // controls come back at the end
+
+  $('pvPlay').onclick = pvPlayPause;
+  $('pvBigPlay').onclick = () => pv.p && pvStartVideo(pv.p);
+  $('pvMute').onclick = () => {
+    pv.muted = !v.muted;
+    v.muted = pv.muted;
+    pvSyncPlayer();
+  };
+
+  // Drag along the scrubber to move through the video; it plays on from there.
+  let sc = null;
+  const seekTo = (x) => {
+    const r = track.getBoundingClientRect();
+    const f = Math.max(0, Math.min(1, (x - r.left) / r.width));
+    if (isFinite(v.duration) && v.duration) {
+      const t = f * v.duration;
+      if (v.fastSeek && sc?.moving) v.fastSeek(t); else v.currentTime = t;
+    }
+    pvSyncPlayer();
+  };
+  track.addEventListener('pointerdown', (e) => {
+    if (!v.getAttribute('src')) return;
+    sc = { playing: !v.paused && !v.ended, moving: false };
+    v.pause();
+    track.classList.add('drag');
+    track.setPointerCapture(e.pointerId);
+    seekTo(e.clientX);
+  });
+  track.addEventListener('pointermove', (e) => { if (sc) { sc.moving = true; seekTo(e.clientX); } });
+  const end = (e) => {
+    if (!sc) return;
+    sc.moving = false;
+    seekTo(e.clientX);
+    if (sc.playing) v.play().catch(() => {});
+    track.classList.remove('drag');
+    sc = null;
+  };
+  track.addEventListener('pointerup', end);
+  track.addEventListener('pointercancel', end);
+}
+
+/* --- Info: swipe up (or ⓘ) and the picture moves up to make room for the details --- */
+
+function pvFillInfo() {
+  const p = pv.p;
+  if (!p) return;
+  const body = $('pvInfoBody');
+  const d = p.taken ? new Date(p.taken) : null;
+  const when = d ? d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+    + ' · ' + d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : 'Date unknown';
+  const mp = p.width && p.height ? Math.round((p.width * p.height) / 1e6) : 0;
+  const rows = [
+    [isVideo(p) ? 'Video' : 'Photo', [isVideo(p) && p.duration ? fmtDuration(p.duration) : '', p.screenshot ? 'Screenshot' : ''].filter(Boolean).join(' · ')],
+    ['Size', [p.width && p.height ? `${p.width} × ${p.height}` : '', mp && !isVideo(p) ? `${mp} MP` : '', fmtBytes(p.size)].filter(Boolean).join(' · ')],
+    ['Where', p.remote ? `On ${p.remote.comp.name}` : NATIVE ? 'On this phone' : 'In this browser'],
+  ];
+  if (!p.remote) {
+    const st = p.status === 'trash' ? `Deleted ${fmtDate(p.trashedAt)} · ${plural(daysLeft(p), 'day')} left`
+      : p.status === 'kept' ? `Kept ${fmtDate(p.reviewedAt)}` : 'Not reviewed yet';
+    rows.push(['Status', st]);
+  }
+  body.innerHTML = `<b class="pv-when"></b><small class="pv-name"></small><dl></dl><div class="pv-info-actions"></div>`;
+  body.querySelector('.pv-when').textContent = when;
+  body.querySelector('.pv-name').textContent = p.name || '';
+  const dl = body.querySelector('dl');
+  rows.filter((r) => r[1]).forEach(([k, val]) => {
+    const dt = document.createElement('dt'); dt.textContent = k;
+    const dd = document.createElement('dd'); dd.textContent = val;
+    dl.append(dt, dd);
+  });
+  const acts = body.querySelector('.pv-info-actions');
+  const act = (label, fn) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = label;
+    b.onclick = fn;
+    acts.append(b);
+  };
+  if (!pv.readOnly && !pv.fromSwipe && !p.remote && p.status !== 'pending') {
+    act('Back to To review', async () => { pvCloseInfo(); await setStatus(p, 'pending'); render(); pvAfterAction(); });
+  }
+  if (NATIVE && !p.remote && !isVideo(p)) act('Find similar photos', () => { pvCloseInfo(); showSimilar(p); });
+}
+
+// Fit the picture into the space above the info sheet.
+function pvPlaceForInfo() {
+  const sheet = $('pvInfo'), { W, H } = pvStageSize();
+  const top = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe-top')) || 0;
+  const avail = Math.max(120, H - sheet.offsetHeight - top - 64);
+  const y0 = top + 56;
+  if (pvShowingVideo()) {
+    const v = $('viewerVideo');
+    const vw = v.videoWidth || pv.p?.width || 16, vh = v.videoHeight || pv.p?.height || 9;
+    const ch = Math.min(H, W * vh / vw);
+    const k = Math.min(1, avail / ch);
+    v.style.transition = 'transform .3s cubic-bezier(.2,.8,.2,1)';
+    v.style.transform = `translate3d(0,${y0 + avail / 2 - H / 2}px,0) scale(${k})`;
+    return;
+  }
+  if (!pv.w) return;
+  const k = Math.min(1, avail / pv.h);
+  pv.s = k;
+  pv.tx = (W - pv.w * k) / 2;
+  pv.ty = y0 + (avail - pv.h * k) / 2;
+  pvApply(true, false);
+}
+
+function pvOpenInfo() {
+  if (!pv.p || pv.info) return;
+  pv.info = true;
+  pvFillInfo();
   const viewer = $('viewer');
-  if (viewer.classList.contains('hidden')) return;
+  viewer.classList.remove('bare');
+  viewer.classList.add('info');
+  requestAnimationFrame(pvPlaceForInfo);
+}
+
+function pvCloseInfo() {
+  if (!pv.info) return;
+  pv.info = false;
+  $('viewer').classList.remove('info');
+  if (pvShowingVideo()) {
+    const v = $('viewerVideo');
+    v.style.transition = 'transform .3s cubic-bezier(.2,.8,.2,1)';
+    v.style.transform = '';
+  } else if (pv.w) { pv.s = 1; pvApply(true); }
+}
+
+/* --- Closing: shrink back into the thumbnail if it's on screen, otherwise fade --- */
+
+async function closeViewer() {
+  const viewer = $('viewer');
+  if (viewer.classList.contains('hidden') || pv.closing) return;
+  pv.closing = true;
   pvSyncDeck();   // closing from the swipe view lands on the photo you were looking at
+  const p = pv.p;
+  const shown = p && pvShownRect();
+  const img = $('viewerImg'), vid = $('viewerVideo');
+  const url = pvShowingVideo() ? (vid.poster || thumbUrlNow(p)) : (img.currentSrc || img.src);
+  const home = p && !reducedMotion() ? pvHome(p) : null;
+  vid.pause();
+  if (shown && url && home) {
+    viewer.classList.add('hold', 'leaving');
+    const el = await pvFly(url, shown, home);
+    pvTeardown();
+    pvFadeAway(el);
+    return;
+  }
+  if (!reducedMotion()) {
+    viewer.classList.add('leaving');
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  pvTeardown();
+}
+
+function pvTeardown() {
+  const viewer = $('viewer');
+  if (pv.fromSwipe) $('deck').querySelector('.card:not(.back) video')?.play().catch(() => {});
   viewer.classList.add('hidden');
+  viewer.classList.remove('hold', 'leaving', 'info', 'dragging', 'bare');
   viewer.style.backgroundColor = '';
   $('pvStage').style.transform = '';
-  pv.token = null; pv.p = null;
+  pv.token = null; pv.p = null; pv.info = false; pv.closing = false;
   if (!pv.fromSwipe) pv.cache?.forEach((u) => Promise.resolve(u).then((x) => { if (x?.startsWith('blob:')) URL.revokeObjectURL(x); }));
   pv.cache = new Map();
   const vid = $('viewerVideo');
-  vid.pause(); vid.removeAttribute('src'); vid.load();
+  vid.pause(); vid.removeAttribute('src'); vid.removeAttribute('poster'); vid.load();
+  vid.style.transform = '';
   $('viewerImg').removeAttribute('src');
+  $('pvStrip').textContent = '';
   pv.urls.forEach((u) => URL.revokeObjectURL(u));
   pv.urls = [];
 }
@@ -3078,9 +3549,9 @@ function bind() {
     if (sel.suppressClick) { sel.suppressClick = false; return; }
     if (sel.on) { toggleSelected(p.id); return; }
     if (view?.kind === 'remote') openSwiper(p.id, view.comp);
-    else if (view) openViewer(p);
+    else if (view) openViewer(p, { from: cell });
     else if (p.status === 'pending') openSwiper(p.id);
-    else openViewer(p);
+    else openViewer(p, { from: cell });
   });
 
   $('swiperClose').onclick = () => closeSwiper();

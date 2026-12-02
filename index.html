@@ -250,23 +250,39 @@
   <div class="photo-viewer hidden" id="viewer" role="dialog" aria-modal="true" aria-label="Photo">
     <div class="pv-stage" id="pvStage">
       <img id="viewerImg" alt="" draggable="false" />
-      <video id="viewerVideo" class="hidden" controls playsinline></video>
+      <video id="viewerVideo" class="hidden" playsinline webkit-playsinline preload="auto"></video>
+      <button type="button" class="pv-bigplay hidden" id="pvBigPlay" aria-label="Play video">
+        <svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg>
+      </button>
+      <div class="pv-loading hidden" id="pvLoading"><span></span></div>
     </div>
     <div class="pv-top">
-      <button type="button" class="pv-close" id="viewerClose" aria-label="Close">
-        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      <button type="button" class="pv-glass round" id="viewerClose" aria-label="Back">
+        <svg viewBox="0 0 24 24"><path d="M14.5 5l-7 7 7 7"/></svg>
       </button>
-      <div class="pv-meta" id="viewerMeta"></div>
-      <div class="pv-tools">
-        <button type="button" class="pv-close" id="viewerSimilar" aria-label="Find similar photos" title="Find similar">
-          <svg viewBox="0 0 24 24"><rect x="3" y="7" width="11" height="11" rx="2"/><path d="M8 4h11a2 2 0 0 1 2 2v11"/></svg>
+      <div class="pv-title"><b id="pvDay"></b><span id="pvTime"></span></div>
+      <button type="button" class="pv-glass round" id="viewerSimilar" aria-label="Find similar photos" title="Find similar">
+        <svg viewBox="0 0 24 24"><rect x="3" y="7" width="11" height="11" rx="2"/><path d="M8 4h11a2 2 0 0 1 2 2v11"/></svg>
+      </button>
+    </div>
+    <div class="pv-bottom">
+      <div class="pv-player pv-glass hidden" id="pvPlayer">
+        <button type="button" class="pv-play" id="pvPlay" aria-label="Play">
+          <svg class="i-play" viewBox="0 0 24 24"><path d="M7 4.8v14.4L19 12z"/></svg>
+          <svg class="i-pause" viewBox="0 0 24 24"><rect x="6" y="4.5" width="4" height="15" rx="1.2"/><rect x="14" y="4.5" width="4" height="15" rx="1.2"/></svg>
         </button>
-        <button type="button" class="pv-close" id="viewerShare" aria-label="Share" title="Share">
-          <svg viewBox="0 0 24 24"><path d="M12 3v12M7 8l5-5 5 5M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></svg>
+        <span class="pv-time" id="pvCur">0:00</span>
+        <div class="pv-track" id="pvTrack" role="slider" aria-label="Video position"><i id="pvFill"></i><b id="pvKnob"></b></div>
+        <span class="pv-time" id="pvRem">-0:00</span>
+        <button type="button" class="pv-mute" id="pvMute" aria-label="Turn sound off">
+          <svg class="i-on" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>
+          <svg class="i-off" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/><path d="M16 9.5l5 5M21 9.5l-5 5"/></svg>
         </button>
       </div>
+      <div class="pv-strip" id="pvStrip"></div>
+      <div class="pv-toolbar" id="viewerActions"></div>
     </div>
-    <div class="pv-bottom" id="viewerActions"></div>
+    <div class="pv-info" id="pvInfo"><div class="pv-grab"></div><div id="pvInfoBody"></div></div>
   </div>
 
   <!-- Settings -->
