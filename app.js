@@ -466,6 +466,7 @@ function appendCells() {
 }
 
 function renderGrid() {
+  if (!gp) { const g = $('grid'); g.style.transform = ''; g.style.transition = ''; g.style.transformOrigin = ''; }
   if (view) {
     const byId = new Map(photos.map((p) => [p.id, p]));
     remoteItems.forEach((p, id) => byId.set(id, p));
@@ -1000,7 +1001,7 @@ function setupSelection() {
     }, 450);
   }, { passive: false });
 
-  grid.addEventListener('touchmove', (e) => {
+  window.addEventListener('touchmove', (e) => {
     if (!mode) return;
     if (mode === 'two' && e.touches.length >= 2) {
       e.preventDefault();
@@ -1045,8 +1046,13 @@ function setupSelection() {
     if (mode === 'range') rangeEnd();
     mode = null;
   };
-  grid.addEventListener('touchend', end);
-  grid.addEventListener('touchcancel', end);
+  // On window, not the grid: the grid redraws its photos while pinching, and iOS then sends
+  // the finger-up to a photo that is no longer in the page, so the grid would never hear it
+  // and stay shrunk.
+  window.addEventListener('touchend', end, { passive: true });
+  window.addEventListener('touchcancel', end, { passive: true });
+  // If a pinch was somehow left half-done, any new touch puts the grid back.
+  window.addEventListener('touchstart', (e) => { if (mode === 'pinch' && e.touches.length === 1) { pinchEnd(); mode = null; } }, { passive: true, capture: true });
 
   // Mouse: while selecting, press and drag across photos.
   let mouse = null;
