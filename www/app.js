@@ -899,10 +899,12 @@ function gridFlip(change) {
   const cells = [...grid.children].filter((c) => c.classList.contains('cell')
     && c.offsetTop > local - window.innerHeight && c.offsetTop < local + 2 * window.innerHeight);
   const before = cells.map((c) => [c.offsetLeft, c.offsetTop, c.offsetWidth]);
+  const sy0 = window.scrollY;
   change();
+  const sy = window.scrollY - sy0;   // change() may scroll the page too; glide from where they were on screen
   cells.forEach((c, k) => {
     const [x, y, w] = before[k];
-    const dx = x - c.offsetLeft, dy = y - c.offsetTop, k2 = w / (c.offsetWidth || 1);
+    const dx = x - c.offsetLeft, dy = y - c.offsetTop + sy, k2 = w / (c.offsetWidth || 1);
     if (Math.abs(dy) > 3 * window.innerHeight) return;
     c.style.transition = 'none';
     c.style.transformOrigin = '0 0';
@@ -928,19 +930,25 @@ function pinchMove(touches) {
   // brings in more columns, like Photos.
   let cols = gp.cols;
   if (Math.abs(exact - cols) > 0.6) cols = Math.max(2, Math.min(8, Math.round(exact)));
-  if (cols !== gp.cols) { gp.cols = cols; gridFlip(() => setGridCols(cols)); }
+  if (cols !== gp.cols) { gp.cols = cols; gridFlip(() => { setGridCols(cols); pinchPlace(); }); }
   let s = Math.max(1, want / cellWidth(gp.W, cols));
   const top = cols === 2 ? 1.25 : cellWidth(gp.W, cols - 1) / cellWidth(gp.W, cols);
   if (s > top) s = top + (s - top) * 0.25;                        // past the biggest size it resists
-  // The point under the fingers stays under the fingers.
-  const ox = gp.cell?.isConnected ? gp.cell.offsetLeft + gp.fx * gp.cell.offsetWidth : gp.px;
-  const oy = gp.cell?.isConnected ? gp.cell.offsetTop + gp.fy * gp.cell.offsetHeight : gp.py;
-  const gridTop = gp.top - window.scrollY;
-  gp.s = s; gp.ox = ox; gp.oy = oy;
-  gp.tx = m.x - gp.left - ox;
-  gp.ty = m.y - gridTop - oy;
-  grid.style.transformOrigin = `${ox}px ${oy}px`;
-  grid.style.transform = `translate3d(${gp.tx}px,${gp.ty}px,0) scale(${s})`;
+  gp.s = s;
+  pinchPlace();
+  grid.style.transformOrigin = `${gp.ox}px ${gp.oy}px`;
+  grid.style.transform = s > 1.001 ? `scale(${s})` : '';
+}
+
+// The grid stays pinned to both sides of the screen; only the page scrolls, so the photo
+// under the fingers stays at the fingers' height.
+function pinchPlace() {
+  const c = gp.cell?.isConnected ? gp.cell : null;
+  gp.ox = c ? c.offsetLeft + gp.fx * c.offsetWidth : gp.px;
+  gp.oy = c ? c.offsetTop + gp.fy * c.offsetHeight : gp.py;
+  const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
+  const target = Math.max(0, Math.min(maxScroll, gp.top + gp.oy - gp.m.y));
+  if (Math.abs(target - window.scrollY) > 0.5) window.scrollTo(0, target);
 }
 
 // iOS does not always tell the page when fingers lift (its own gestures can swallow the
@@ -959,19 +967,11 @@ function pinchWatch() {
 
 function pinchEnd() {
   if (!gp) return;
-  const grid = $('grid'), st = gp;
+  const grid = $('grid');
   gp = null;
-  // Scroll so the photo under the fingers stays at the same height, then settle to size.
-  const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
-  const target = Math.max(0, Math.min(maxScroll, st.top + st.oy - st.m.y));
-  const delta = target - window.scrollY;
-  window.scrollTo({ top: target, behavior: 'instant' });
-  grid.style.transition = 'none';
-  grid.style.transform = `translate3d(${st.tx}px,${st.ty + delta}px,0) scale(${st.s})`;
-  grid.getBoundingClientRect();
-  grid.style.transition = 'transform .3s cubic-bezier(.2,.8,.2,1)';
+  grid.style.transition = 'transform .25s cubic-bezier(.2,.8,.2,1)';
   grid.style.transform = '';
-  setTimeout(() => { if (!gp) { grid.style.transition = ''; grid.style.transformOrigin = ''; } }, 340);
+  setTimeout(() => { if (!gp) { grid.style.transition = ''; grid.style.transformOrigin = ''; } }, 290);
   localStorage.setItem('gridCols', String(gridCols()));
   sel.suppressClick = true;
 }
