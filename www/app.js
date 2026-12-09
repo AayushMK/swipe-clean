@@ -3448,7 +3448,11 @@ async function scheduleNativeReminder({ ask = true } = {}) {
       isExactNotification: false,
     });
   }
-  if (list.length) await Notify.schedule({ notifications: list });
+  if (list.length) {
+    await Notify.schedule({ notifications: list });
+    // iOS: the plugin schedules them without a sound; give them the normal alert sound.
+    if (IOS) await Lib.soundOnReminders().catch(() => {});
+  }
   return true;
 }
 

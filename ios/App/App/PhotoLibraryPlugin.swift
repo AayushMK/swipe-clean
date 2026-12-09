@@ -111,6 +111,7 @@ public class PhotoLibraryPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "openPhotosApp", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getStorageInfo", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "scheduleBusyCheck", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "soundOnReminders", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "shareItems", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "indexLibrary", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "indexStatus", returnType: CAPPluginReturnPromise),
@@ -725,6 +726,22 @@ public class PhotoLibraryPlugin: CAPPlugin, CAPBridgedPlugin {
         for f in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
         where !keep.contains(f.lastPathComponent) { try? FileManager.default.removeItem(at: f) }
         call.resolve()
+    }
+
+    /// The notifications plugin schedules reminders with no sound on iOS, so they arrive silently.
+    /// Re-add each pending one that has no sound, unchanged apart from the default alert sound.
+    /// The same identifier replaces the old request, so cancelling by id still works.
+    @objc func soundOnReminders(_ call: CAPPluginCall) {
+        let center = UNUserNotificationCenter.current()
+        center.getPendingNotificationRequests { reqs in
+            let silent = reqs.filter { $0.content.sound == nil }
+            for r in silent {
+                guard let content = r.content.mutableCopy() as? UNMutableNotificationContent else { continue }
+                content.sound = .default
+                center.add(UNNotificationRequest(identifier: r.identifier, content: content, trigger: r.trigger))
+            }
+            call.resolve(["updated": silent.count])
+        }
     }
 
     @objc func scheduleBusyCheck(_ call: CAPPluginCall) {
