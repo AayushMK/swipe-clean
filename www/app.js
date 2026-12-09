@@ -3613,7 +3613,7 @@ function setupInstallHint() {
   const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   if (/android/i.test(navigator.userAgent)) {
     // The Android app reads the whole library and really deletes photos.
-    $('installText').innerHTML = '<a href="SwipeClean.apk" download>Get the Android app</a> — it deletes photos from your phone';
+    $('installText').innerHTML = '<a href="../SwipeClean.apk" download>Get the Android app</a> — it deletes photos from your phone';
     $('installBtn').classList.add('hidden');
     $('installHint').classList.remove('hidden');
     return;

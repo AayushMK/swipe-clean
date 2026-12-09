@@ -11,7 +11,7 @@ One codebase (`www/`) ships two ways:
 | Daily reminder | Real notification every day | Calendar event (.ics) |
 | Install | Xcode (iPhone) / APK (Android) | Safari or Chrome → Add to Home Screen |
 
-**Live website:** https://aayushmk.github.io/swipe-clean/
+**Website:** https://aayushmk.github.io/swipe-clean/ (home page, from `site/`) · **Web app:** https://aayushmk.github.io/swipe-clean/app/
 
 ## Features
 - Grid of photos to review. Tap one to start swiping from that photo; tap the photo again to see it full size (pinch to zoom, swipe sideways for the next one).
@@ -33,7 +33,8 @@ One codebase (`www/`) ships two ways:
 
 ## Project layout
 ```
-www/            the app (HTML/CSS/JS) — used by the website AND the native apps
+www/            the app (HTML/CSS/JS) — used by the web app AND the native apps
+site/           the home page published at the website's root
 ios/            Xcode project (Capacitor). Native code: ios/App/App/PhotoLibraryPlugin.swift
 android/        Android Studio project. Native code: android/app/src/main/java/.../PhotoLibraryPlugin.java
 assets/         source icon used to generate app icons/splash
