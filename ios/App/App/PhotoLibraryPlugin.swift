@@ -112,6 +112,7 @@ public class PhotoLibraryPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "getStorageInfo", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "scheduleBusyCheck", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "soundOnReminders", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "haptic", returnType: CAPPluginReturnNone),
         CAPPluginMethod(name: "shareItems", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "indexLibrary", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "indexStatus", returnType: CAPPluginReturnPromise),
@@ -726,6 +727,22 @@ public class PhotoLibraryPlugin: CAPPlugin, CAPBridgedPlugin {
         for f in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
         where !keep.contains(f.lastPathComponent) { try? FileManager.default.removeItem(at: f) }
         call.resolve()
+    }
+
+    /// A short tap of the Taptic Engine (iPhone's WebKit has no navigator.vibrate).
+    /// style: "light" (keep), "medium" (delete), "select" (a selection tick).
+    private lazy var lightTap = UIImpactFeedbackGenerator(style: .light)
+    private lazy var mediumTap = UIImpactFeedbackGenerator(style: .medium)
+    private lazy var selectTick = UISelectionFeedbackGenerator()
+    @objc func haptic(_ call: CAPPluginCall) {
+        let style = call.getString("style") ?? "light"
+        DispatchQueue.main.async {
+            switch style {
+            case "medium": self.mediumTap.impactOccurred()
+            case "select": self.selectTick.selectionChanged()
+            default: self.lightTap.impactOccurred()
+            }
+        }
     }
 
     /// The notifications plugin schedules reminders with no sound on iOS, so they arrive silently.

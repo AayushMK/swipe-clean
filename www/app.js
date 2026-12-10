@@ -11,6 +11,13 @@ const registerPlugin = window.capacitorExports?.registerPlugin || Cap?.registerP
 const Lib = NATIVE ? registerPlugin('PhotoLibrary') : null;
 const Notify = NATIVE ? registerPlugin('LocalNotifications') : null;
 const IOS = NATIVE && Cap.getPlatform?.() === 'ios';
+// A short vibration: 'light' (keep), 'medium' (delete), 'select' (a selection tick).
+// iPhone's browser engine has no navigator.vibrate, so the app asks the Taptic Engine directly.
+const VIBRATE_MS = { light: 8, medium: 18, select: 10 };
+function haptic(style = 'light') {
+  if (IOS) Lib.haptic({ style });
+  else if (navigator.vibrate) navigator.vibrate(VIBRATE_MS[style] ?? 8);
+}
 const SITE_URL = 'https://aayushmk.github.io/swipe-clean/';
 const REMINDER_ID = 1001;
 
@@ -519,7 +526,7 @@ function renderGrid() {
   $('sortSelect').value = settings.sortOrder;
   $('shuffleBtn').classList.toggle('hidden', settings.sortOrder !== 'random');
   $('trashBar').classList.toggle('hidden', !!view || tab !== 'trash' || !gridList.length);
-  $('photosTrashHint').classList.toggle('hidden', !!view || !IOS || tab !== 'trash');
+  $('photosTrashHint').classList.toggle('hidden', !!view || !NATIVE || tab !== 'trash');
   renderViewBar();
   $('trashInfo').textContent = NATIVE
     ? `Deleted from your phone after ${plural(settings.retentionDays, 'day')}`
@@ -1019,7 +1026,7 @@ function setupSelection() {
       setSelecting(true);
       mode = 'range';
       startRangeHere(startIdx);
-      if (navigator.vibrate) navigator.vibrate(10);
+      haptic('select');
     }, 450);
   }, { passive: false });
 
@@ -1853,7 +1860,7 @@ function cxChoose(choice) {
   cxBusy = true;
   const going = { a: { a: false, b: true }, b: { a: true, b: false }, both: { a: false, b: false }, none: { a: true, b: true } }[choice];
   $('pairStage').querySelectorAll('.cx-side').forEach((el) => el.classList.add(going[el.dataset.side] ? 'going' : 'staying'));
-  if (navigator.vibrate) navigator.vibrate(choice === 'none' ? 14 : 8);
+  haptic(choice === 'none' ? 'medium' : 'light');
   cx.choices.push(choice);
   cx.i++;
   setTimeout(() => {
@@ -2492,7 +2499,7 @@ async function decide(status) {
     const back = $('deck').querySelector('.card.back');
     if (back) back.classList.remove('back');
   }
-  if (navigator.vibrate) navigator.vibrate(status === 'trash' ? 18 : 8);
+  haptic(status === 'trash' ? 'medium' : 'light');
 
   swipe.history.push({ id: p.id });
   if (p.remote) setPcReview(p.remote.comp, p.remote.itemId, status);   // applied when you confirm
@@ -3680,7 +3687,7 @@ function bind() {
     const p = remoteItems.get(cell.dataset.id) || photos.find((x) => x.id === cell.dataset.id);
     if (!p) return;
     if (sel.suppressClick) { sel.suppressClick = false; return; }
-    if (sel.on) { toggleSelected(p.id); return; }
+    if (sel.on) { toggleSelected(p.id); haptic('select'); return; }
     if (view?.kind === 'remote') openSwiper(p.id, view.comp);
     else if (view) openViewer(p, { from: cell });
     else if (p.status === 'pending') openSwiper(p.id);
@@ -3821,7 +3828,13 @@ async function init() {
     $('resetBtn').textContent = 'Reset progress (photos are not deleted)';
     $('daysNote').textContent = Cap.getPlatform?.() === 'ios'
       ? 'After this, they\'re deleted from your iPhone (iOS keeps them in Recently Deleted for 30 more days). 0 = delete right away.'
-      : 'After this, they\'re deleted from your phone. 0 = delete right away.';
+      : 'After this, they go to your phone\'s bin, where Android keeps them for 30 more days. 0 = delete right away.';
+    if (!IOS) {
+      // Android 11+: deleted items wait in the gallery's bin; there's no one app to open for it.
+      $('photosTrashHint').querySelector('span').textContent =
+        'Android keeps deleted items in a bin for 30 days. Empty it in Google Photos (Collections → Bin) or your Gallery app (Recycle bin).';
+      $('openPhotosBtn').classList.add('hidden');
+    }
     try { ({ status: access } = await Lib.requestAccess()); } catch (e) { console.error('PhotoLibrary.requestAccess failed:', e?.code, e?.message || e); access = 'denied'; }
     if (access === 'granted' || access === 'limited') { await syncNativeLibrary(); refreshStorage(); refreshPeople(); }
   } else {

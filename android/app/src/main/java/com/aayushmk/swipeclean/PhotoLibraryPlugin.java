@@ -258,7 +258,7 @@ public class PhotoLibraryPlugin extends Plugin {
         call.resolve(ret);
     }
 
-    /** Deletes items. On Android 11+ the system shows its own confirmation. */
+    /** Deletes items. On Android 11+ they go to the phone's bin and the system shows its own confirmation. */
     @PluginMethod
     public void deletePhotos(PluginCall call) {
         JSArray ids = call.getArray("ids", new JSArray());
@@ -280,7 +280,8 @@ public class PhotoLibraryPlugin extends Plugin {
         for (Uri u : uris) bytes += sizeOf(u);
 
         if (Build.VERSION.SDK_INT >= 30) {
-            PendingIntent pi = MediaStore.createDeleteRequest(getContext().getContentResolver(), uris);
+            // Move to the phone's own bin (Recently deleted / Trash, kept ~30 days) instead of deleting for good.
+            PendingIntent pi = MediaStore.createTrashRequest(getContext().getContentResolver(), uris, true);
             pendingDelete = call;
             pendingBytes = bytes;
             deleteLauncher.launch(new IntentSenderRequest.Builder(pi.getIntentSender()).build());
