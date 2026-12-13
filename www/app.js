@@ -2068,10 +2068,13 @@ async function openComputers() {
   const add = document.createElement('div');
   add.className = 'pc-card';
   add.innerHTML = `<b>${computers.length ? 'Connect another computer' : 'Connect your computer'}</b>
-    <ol class="pc-steps"><li>Open <b>Swipe Clean Companion</b> on your Mac (it sits in the menu bar) or Windows PC.</li>
+    <ol class="pc-steps"><li>Install <b>Swipe Clean Companion</b> on your Mac or Windows PC. It's free.
+      <button class="secondary-pill pc-get" id="pcGetLink">Send the download link to your computer</button></li>
+    <li>Open it on the computer (on a Mac it sits in the menu bar).</li>
     <li>Keep this phone on the same Wi-Fi.</li><li>Pick your computer below and type the 6-digit code the companion shows.</li></ol>
     <div id="pcFound"><small>Looking for computers…</small></div>`;
   body.append(add);
+  $('pcGetLink').onclick = shareCompanionLink;
   try {
     const { computers: found } = await Lib.discoverComputers();
     const box = $('pcFound');
@@ -3674,6 +3677,17 @@ async function shareApp() {
     if (navigator.share) await navigator.share(data);
     else { await navigator.clipboard.writeText(url); toast('Link copied — send it to anyone'); }
   } catch { /* user cancelled */ }
+}
+
+// The companion is installed on the computer, not the phone, so send its download page there
+// (AirDrop, Messages, email, or copy the link).
+const COMPANION_URL = `${SITE_URL}#companion`;
+async function shareCompanionLink() {
+  const data = { title: 'Swipe Clean Companion', text: 'Download Swipe Clean Companion for your Mac or Windows PC:', url: COMPANION_URL };
+  try {
+    if (navigator.share) await navigator.share(data);
+    else { await navigator.clipboard.writeText(COMPANION_URL); toast('Link copied. Open it on your computer'); }
+  } catch { /* cancelled */ }
 }
 
 let installEvent = null;

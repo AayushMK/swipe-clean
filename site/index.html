@@ -218,11 +218,13 @@ section { padding: 96px 0; }
 .platform ol { margin: 0; padding-left: 20px; color: var(--ink-2); display: grid; gap: 6px; }
 .platform .btn { align-self: flex-start; margin-top: auto; }
 .platform .tag { align-self: flex-start; font-size: 13px; font-weight: 600; padding: 4px 10px; border-radius: 99px; background: var(--violet-soft); color: var(--violet); }
-.companions { margin-top: 18px; display: grid; grid-template-columns: 1fr auto auto; gap: 14px; align-items: center; background: var(--card);
-  border: 1px solid var(--line); border-radius: 28px; padding: 22px 26px; }
-.companions p { color: var(--ink-2); }
-.companions b { color: var(--ink); }
-@media (max-width: 760px) { .companions { grid-template-columns: 1fr; } .companions .btn { justify-self: start; } }
+.companion { margin-top: 56px; scroll-margin-top: 90px; }
+.companion-head { max-width: 62ch; margin-bottom: 20px; }
+.companion-head h3 { font-size: 30px; }
+.companion-head p, .companion-last { color: var(--ink-2); margin-top: 10px; }
+.companion-last { margin-top: 18px; }
+.dl.dl-two { grid-template-columns: 1fr 1fr; }
+@media (max-width: 760px) { .dl.dl-two { grid-template-columns: 1fr; } }
 
 footer { padding: 40px 0 calc(48px + env(safe-area-inset-bottom, 0)); color: var(--ink-2); font-size: 14px; }
 footer .wrap { display: flex; flex-wrap: wrap; gap: 16px 28px; justify-content: space-between; align-items: center; border-top: 1px solid var(--line); padding-top: 28px; }
@@ -375,6 +377,7 @@ footer a:hover { color: var(--ink); }
           <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><b>Find identical copies</b> between any two devices, phone, Mac or PC, even when the file names differ. Pick which copy to keep, side by side.</li>
           <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><b>Stays on your network.</b> The phone talks straight to the computer; nothing goes through the internet.</li>
         </ul>
+        <a class="btn btn-ink" href="#companion" style="margin-top:26px">Get the companion</a>
       </div>
       <div class="link-diagram" aria-hidden="true">
         <svg viewBox="0 0 440 280" fill="none">
@@ -446,10 +449,34 @@ footer a:hover { color: var(--ink); }
           <a class="btn btn-line" href="app/">Open the web app</a>
         </div>
       </div>
-      <div class="companions">
-        <p><b>Companion for your computer.</b> Needed only for Your computers. On a Mac, the first time it's blocked, open System Settings, Privacy &amp; Security, and click Open Anyway.</p>
-        <a class="btn btn-line" href="SwipeCleanCompanion-Mac.zip" download>Mac</a>
-        <a class="btn btn-line" href="SwipeCleanCompanion-Windows.zip" download>Windows</a>
+      <div class="companion" id="companion">
+        <div class="companion-head">
+          <h3>Companion for your computer</h3>
+          <p>Needed only for <b>Your computer</b> in the app: seeing your computer's photos and finding copies between devices. Install it on the computer, not the phone.</p>
+        </div>
+        <div class="dl dl-two">
+          <div class="platform">
+            <span class="tag">Mac</span>
+            <h3>Mac companion</h3>
+            <ol>
+              <li>Download it, open the zip and drag <b>Swipe Clean Companion</b> to Applications.</li>
+              <li>Open it. The first time, macOS blocks it: click Done, then go to System Settings, Privacy &amp; Security, and click <b>Open Anyway</b>.</li>
+              <li>It sits in the menu bar and shows a 6-digit code.</li>
+            </ol>
+            <a class="btn btn-ink" href="SwipeCleanCompanion-Mac.zip" download>Download for Mac</a>
+          </div>
+          <div class="platform">
+            <span class="tag">Windows</span>
+            <h3>Windows companion</h3>
+            <ol>
+              <li>Download it, unzip it anywhere and double-click <b>Start Swipe Clean Companion</b>.</li>
+              <li>If Windows says it protected your PC, click <b>More info</b>, then <b>Run anyway</b>. When the firewall asks, allow it on private networks.</li>
+              <li>A page opens in your browser with a 6-digit code.</li>
+            </ol>
+            <a class="btn btn-ink" href="SwipeCleanCompanion-Windows.zip" download>Download for Windows</a>
+          </div>
+        </div>
+        <p class="companion-last">Then, on your phone: open Swipe Clean, tap <b>Your computer</b>, pick your computer and type the code. Keep the phone and the computer on the same Wi-Fi.</p>
       </div>
     </div>
   </section>
@@ -651,6 +678,13 @@ footer a:hover { color: var(--ink); }
   const onScroll = () => nav.classList.toggle('scrolled', scrollY > 8);
   addEventListener('scroll', onScroll, { passive: true }); onScroll();
 })();
+
+// Arriving with a link like #companion: jump there again once fonts and pictures have settled,
+// since the page grows a little as they load.
+if (location.hash.length > 1) {
+  const jump = () => { const el = document.getElementById(location.hash.slice(1)); if (el) el.scrollIntoView({ behavior: 'instant' }); };
+  window.addEventListener('load', () => (document.fonts?.ready || Promise.resolve()).then(jump));
+}
 </script>
 </body>
 </html>
