@@ -501,7 +501,12 @@ html, body, button, .cell, .card { touch-action: manipulation; }
 
 /* Pinching the grid: it follows the fingers, then settles */
 .grid { position: relative; }
-#gridWrap { overflow: clip; }   /* while pinching, the grow never spills over the cards above or the sides */
+#gridWrap { overflow: clip; }   /* while pinching, photos never spill over the cards above or the sides */
+/* While pinching, the photos on screen float and are placed by hand each frame; the rest wait hidden. */
+.grid.pinching { display: block; position: relative; }
+.grid.pinching .cell { position: absolute; left: 0; top: 0; visibility: hidden; transform-origin: 0 0; }
+.grid.pinching .cell.live { visibility: visible; will-change: transform; }
+.grid.pinching .cell img { transition: none; }
 
 /* People (iPhone): faces found on the phone, tap one to see that person's photos */
 .people { margin-top: 14px; }

@@ -402,7 +402,8 @@ const thumbObserver = 'IntersectionObserver' in window
     for (const e of entries) {
       if (!e.isIntersecting) continue;
       thumbObserver.unobserve(e.target);
-      const p = remoteItems.get(e.target.dataset.id) || photos.find((x) => x.id === e.target.dataset.id);
+      const id = e.target.dataset.id;
+      const p = remoteItems.get(id) || gridList[gridIndex.get(id)] || photos.find((x) => x.id === id);
       if (p) loadThumb(p).then((u) => { if (u) e.target.querySelector('img').src = u; });
     }
   }, { rootMargin: '600px' })
@@ -473,7 +474,7 @@ function appendCells() {
 }
 
 function renderGrid() {
-  if (!gp) { const g = $('grid'); g.style.transform = ''; g.style.transition = ''; g.style.transformOrigin = ''; }
+  if (gp) pinchFinish();   // a redraw mid-pinch: drop the floating photos first
   if (view) {
     const byId = new Map(photos.map((p) => [p.id, p]));
     remoteItems.forEach((p, id) => byId.set(id, p));
@@ -870,117 +871,176 @@ function setGridCols(n) {
   $('grid').classList.toggle('tiny', n >= 7);
 }
 
-/* Pinch the grid like Photos: it scales with the fingers around the photo under them,
-   the photos glide into the new number of columns as it passes each step, and when
-   you let go it settles with that photo where your fingers were. */
+/* Pinch the grid like Photos. While the fingers are down only the photos on screen move: they
+   are lifted out of the grid and placed by hand every frame, so nothing is laid out again and
+   the zoom follows the fingers smoothly both ways. The rows always fill the screen from side to
+   side (a column can be cut off at the edge, like Photos); when the size passes a step, photos
+   flow to their place in the new number of columns. Letting go settles into the nearest step
+   (a quick flick carries on to the next one) with the photo under the fingers staying put. */
 const GRID_GAP = 3;
+const PINCH_SPAN = 170;   // photos around the one under the fingers that can come into view
 let gp = null;
 const pinchMid = (t) => ({ x: (t[0].clientX + t[1].clientX) / 2, y: (t[0].clientY + t[1].clientY) / 2 });
 const pinchSpread = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY) || 1;
 const cellWidth = (W, c) => (W - GRID_GAP * (c - 1)) / c;
+const colsFor = (W, w) => (W + GRID_GAP) / (w + GRID_GAP);   // how many columns of size w fill W
 
-function pinchBegin(two) {
+function pinchBegin(two, touches) {
+  if (gp) pinchFinish();
   const grid = $('grid');
-  grid.style.transition = 'none';
-  grid.style.transform = '';
-  const cols = gridCols();
-  setGridCols(cols);
+  if (!gridList.length) return;
+  const W = grid.clientWidth, cols = gridCols(), w0 = cellWidth(W, cols);
   const r = grid.getBoundingClientRect();
-  const id = two.idx != null ? gridList[two.idx]?.id : null;
-  const cell = id ? grid.querySelector(`.cell[data-id="${CSS.escape(id)}"]`) : null;
-  const cr = cell?.getBoundingClientRect();
-  gp = {
-    W: grid.clientWidth, top: r.top + window.scrollY, left: r.left, d0: two.d, cols,
-    w0: cellWidth(grid.clientWidth, cols), cell,
-    fx: cr ? (two.m.x - cr.left) / cr.width : 0, fy: cr ? (two.m.y - cr.top) / cr.height : 0,
-    px: two.m.x - r.left, py: two.m.y - r.top, m: two.m, s: 1, tx: 0, ty: 0, ox: 0, oy: 0,
-  };
-  touchSeenAt = performance.now(); touchCount = 2;
-  requestAnimationFrame(pinchWatch);
-}
+  const m = pinchMid(touches);
+  // The photo under the fingers (or the nearest one) and where in it the fingers are.
+  let fi = two.idx;
+  const p0 = w0 + GRID_GAP;
+  if (fi == null) {
+    const col = Math.max(0, Math.min(cols - 1, Math.floor((m.x - r.left) / p0)));
+    const row = Math.max(0, Math.floor((m.y - r.top) / p0));
+    fi = Math.min(gridList.length - 1, row * cols + col);
+  }
+  const fx = Math.max(0, Math.min(1, (m.x - r.left - (fi % cols) * p0) / w0));
+  const fy = Math.max(0, Math.min(1, (m.y - r.top - Math.floor(fi / cols) * p0) / w0));
+  const lo = Math.max(0, fi - PINCH_SPAN), hi = Math.min(gridList.length - 1, fi + PINCH_SPAN);
+  while (gridShown <= hi && gridShown < gridList.length) appendCells();
 
-// Visible photos glide from where they were to their place in the new layout.
-function gridFlip(change) {
-  const grid = $('grid');
-  const local = window.scrollY - gp.top;
-  const cells = [...grid.children].filter((c) => c.classList.contains('cell')
-    && c.offsetTop > local - window.innerHeight && c.offsetTop < local + 2 * window.innerHeight);
-  const before = cells.map((c) => [c.offsetLeft, c.offsetTop, c.offsetWidth]);
-  const sy0 = window.scrollY;
-  change();
-  const sy = window.scrollY - sy0;   // change() may scroll the page too; glide from where they were on screen
-  cells.forEach((c, k) => {
-    const [x, y, w] = before[k];
-    const dx = x - c.offsetLeft, dy = y - c.offsetTop + sy, k2 = w / (c.offsetWidth || 1);
-    if (Math.abs(dy) > 3 * window.innerHeight) return;
-    c.style.transition = 'none';
-    c.style.transformOrigin = '0 0';
-    c.style.transform = `translate3d(${dx}px,${dy}px,0) scale(${k2})`;
-  });
-  requestAnimationFrame(() => cells.forEach((c) => {
-    c.style.transition = 'transform .24s cubic-bezier(.2,.8,.2,1)';
-    c.style.transform = '';
-  }));
-  clearTimeout(gridFlip.t);
-  gridFlip.t = setTimeout(() => cells.forEach((c) => { c.style.transition = ''; c.style.transformOrigin = ''; }), 300);
+  grid.style.height = `${grid.offsetHeight}px`;   // the page keeps its length while the photos float
+  grid.classList.add('pinching');
+  const live = [];
+  for (const el of grid.querySelectorAll('.cell')) {
+    const i = gridIndex.get(el.dataset.id);
+    if (i == null || i < lo || i > hi) continue;
+    el.classList.add('live');
+    el.style.width = el.style.height = `${w0}px`;
+    // Photos never seen yet get their picture now, so zooming out shows no empty squares.
+    if (thumbObserver && !el.querySelector('img')?.src) {
+      thumbObserver.unobserve(el);
+      const p = gridList[i];
+      loadThumb(p).then((u) => { const img = el.querySelector('img'); if (u && img) img.src = u; });
+    }
+    live.push({ el, i, x: (i % cols) * p0, y: Math.floor(i / cols) * p0, ox: 0, oy: 0 });
+  }
+  gp = {
+    grid, W, B: w0, top: r.top + window.scrollY, left: r.left, scroll: window.scrollY,
+    fi, fx, fy, live, n: cols, w: w0, s: 1, d0: pinchSpread(touches), m,
+    spread: pinchSpread(touches), t: performance.now(), v: 0, settle: null,
+  };
+  pinchFrame();
+  touchSeenAt = performance.now(); touchCount = 2;
+  requestAnimationFrame(pinchLoop);
 }
 
 function pinchMove(touches) {
-  if (!gp) return;
-  const grid = $('grid');
-  const m = pinchMid(touches);
-  gp.m = m;
-  const want = gp.w0 * pinchSpread(touches) / gp.d0;            // how big a photo should look now
-  const exact = (gp.W + GRID_GAP) / (want + GRID_GAP);          // columns that size means
-  // Photos glide into the nearest number of columns. The grid only ever grows a little with the
-  // fingers, never shrinks below the screen width, so no empty space opens up: pinching in just
-  // brings in more columns, like Photos.
-  let cols = gp.cols;
-  if (Math.abs(exact - cols) > 0.6) cols = Math.max(2, Math.min(8, Math.round(exact)));
-  if (cols !== gp.cols) { gp.cols = cols; gridFlip(() => { setGridCols(cols); pinchPlace(); }); }
-  let s = Math.max(1, want / cellWidth(gp.W, cols));
-  const top = cols === 2 ? 1.25 : cellWidth(gp.W, cols - 1) / cellWidth(gp.W, cols);
-  if (s > top) s = top + (s - top) * 0.25;                        // past the biggest size it resists
+  if (!gp || gp.settle) return;
+  gp.m = pinchMid(touches);
+  gp.spread = pinchSpread(touches);
+}
+
+// Where every floating photo goes for a cell size w laid out in n columns, keeping the
+// photo under the fingers at the point m (as far as the edges allow).
+function pinchLayout(n, w, m) {
+  const p = w + GRID_GAP, W = gp.W, rowW = n * p - GRID_GAP;
+  const fl = { x: (gp.fi % n) * p + gp.fx * w, y: Math.floor(gp.fi / n) * p + gp.fy * w };
+  let offX = (m.x - gp.left) - fl.x;
+  offX = rowW >= W ? Math.max(W - rowW, Math.min(0, offX)) : (W - rowW) / 2;
+  const gridTopOnScreen = gp.top - window.scrollY;
+  const offY = Math.min(0, (m.y - gridTopOnScreen) - fl.y);   // never pull the first row down
+  return (i) => ({ x: offX + (i % n) * p, y: offY + Math.floor(i / n) * p });
+}
+
+function pinchFrame() {
+  const now = performance.now(), dt = Math.min(50, now - gp.t);
+  gp.t = now;
+  const W = gp.W, wMin = cellWidth(W, 8), wMax = cellWidth(W, 2);
+  let w = gp.B * gp.spread / gp.d0;
+  // Past the smallest or biggest size the photos resist instead of stopping dead.
+  if (w > wMax) w = wMax + (w - wMax) * 0.3;
+  if (w < wMin) w = Math.max(wMin * 0.7, wMin - (wMin - w) * 0.3);
+  if (dt > 0) gp.v = gp.v * 0.6 + ((w - gp.w) / dt) * 0.4;   // px per ms, smoothed
+  gp.w = w;
+  const n = Math.max(2, Math.min(8, Math.ceil(colsFor(W, w) - 0.001)));
+  const place = pinchLayout(n, w, gp.m);
+  if (n !== gp.n) {
+    // Columns changed: each photo starts from where it is on screen and flows to its new place.
+    for (const c of gp.live) { const t = place(c.i); c.ox = c.x + c.ox - t.x; c.oy = c.y + c.oy - t.y; }
+    gp.n = n;
+  }
+  const k = Math.exp(-dt / 70);
+  const s = w / gp.B;
+  for (const c of gp.live) {
+    const t = place(c.i);
+    c.ox *= k; c.oy *= k;
+    if (Math.abs(c.ox) < 0.3) c.ox = 0;
+    if (Math.abs(c.oy) < 0.3) c.oy = 0;
+    c.x = t.x; c.y = t.y;
+    c.el.style.transform = `translate3d(${t.x + c.ox}px,${t.y + c.oy}px,0) scale(${s})`;
+  }
   gp.s = s;
-  pinchPlace();
-  grid.style.transformOrigin = `${gp.ox}px ${gp.oy}px`;
-  grid.style.transform = s > 1.001 ? `scale(${s})` : '';
 }
 
-// The grid stays pinned to both sides of the screen; only the page scrolls, so the photo
-// under the fingers stays at the fingers' height.
-function pinchPlace() {
-  const c = gp.cell?.isConnected ? gp.cell : null;
-  gp.ox = c ? c.offsetLeft + gp.fx * c.offsetWidth : gp.px;
-  gp.oy = c ? c.offsetTop + gp.fy * c.offsetHeight : gp.py;
-  const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
-  const target = Math.max(0, Math.min(maxScroll, gp.top + gp.oy - gp.m.y));
-  if (Math.abs(target - window.scrollY) > 0.5) window.scrollTo(0, target);
-}
-
-// iOS does not always tell the page when fingers lift (its own gestures can swallow the
-// touchend), so a pinch also finishes on its own: as soon as fewer than two fingers are
-// down, or when no touch has been seen for a moment.
+// One loop drives the pinch: it draws each frame, and also finishes the pinch on its own when
+// iOS never says the fingers lifted (its own gestures can swallow the touchend).
 let touchSeenAt = 0, touchCount = 0;
 ['touchstart', 'touchmove', 'touchend', 'touchcancel'].forEach((t) => window.addEventListener(t, (e) => {
   touchSeenAt = performance.now(); touchCount = e.touches.length;
 }, { passive: true, capture: true }));
-function pinchWatch() {
-  if (!gp) return;
+function pinchLoop() {
+  if (!gp || gp.settle) return;
   const idle = performance.now() - touchSeenAt;
   if ((touchCount < 2 && idle > 80) || idle > 600) { pinchEnd(); return; }
-  requestAnimationFrame(pinchWatch);
+  pinchFrame();
+  requestAnimationFrame(pinchLoop);
 }
 
+// Fingers up: glide into the nearest number of columns, then hand the photos back to the grid.
 function pinchEnd() {
   if (!gp) return;
-  const grid = $('grid');
-  gp = null;
-  grid.style.transition = 'transform .25s cubic-bezier(.2,.8,.2,1)';
-  grid.style.transform = '';
-  setTimeout(() => { if (!gp) { grid.style.transition = ''; grid.style.transformOrigin = ''; } }, 290);
-  localStorage.setItem('gridCols', String(gridCols()));
+  if (gp.settle) { pinchFinish(); return; }   // touched again while settling: jump to the end
+  const W = gp.W;
+  const projected = gp.w + gp.v * 140;   // a quick pinch carries on a little, like Photos
+  const n = Math.max(2, Math.min(8, Math.round(colsFor(W, projected))));
+  const cw = cellWidth(W, n), p = cw + GRID_GAP;
+  // Scroll that keeps the photo under the fingers where it was, within what the page allows.
+  const shown = Math.max(gridShown, gp.fi + 1);
+  const gridH = Math.ceil(shown / n) * p - GRID_GAP;
+  const docH = document.documentElement.scrollHeight - gp.grid.offsetHeight + gridH;
+  const fy = Math.floor(gp.fi / n) * p + gp.fy * cw;
+  const scrollTo = Math.max(0, Math.min(docH - window.innerHeight, gp.top + fy - gp.m.y));
+  const shift = scrollTo - window.scrollY;
+  const from = gp.live.map((c) => ({ x: c.x + c.ox, y: c.y + c.oy }));
+  const s0 = gp.s, s1 = cw / gp.B, t0 = performance.now(), D = 260;
+  gp.settle = { n, scrollTo };
+  const ease = (t) => 1 - Math.pow(1 - t, 3);
+  const step = () => {
+    if (!gp) return;
+    const t = Math.min(1, (performance.now() - t0) / D), e = ease(t), s = s0 + (s1 - s0) * e;
+    gp.live.forEach((c, j) => {
+      const x = from[j].x + ((c.i % n) * p - from[j].x) * e;
+      const y = from[j].y + ((Math.floor(c.i / n) * p - shift) - from[j].y) * e;
+      c.el.style.transform = `translate3d(${x}px,${y}px,0) scale(${s})`;
+    });
+    if (t < 1) requestAnimationFrame(step); else pinchFinish();
+  };
+  requestAnimationFrame(step);
   sel.suppressClick = true;
+}
+
+// Put the photos back into the grid in its new number of columns, in the same frame as the
+// scroll, so nothing moves on screen.
+function pinchFinish() {
+  if (!gp) return;
+  const { grid, live, settle } = gp;
+  gp = null;
+  if (settle) setGridCols(settle.n);
+  for (const c of live) {
+    c.el.classList.remove('live');
+    c.el.style.transform = c.el.style.width = c.el.style.height = '';
+  }
+  grid.classList.remove('pinching');
+  grid.style.height = '';
+  if (settle) window.scrollTo(0, settle.scrollTo);
+  localStorage.setItem('gridCols', String(gridCols()));
 }
 
 function setupSelection() {
@@ -1035,7 +1095,7 @@ function setupSelection() {
     if (mode === 'two' && e.touches.length >= 2) {
       e.preventDefault();
       const m = mid(e.touches), ratio = spread(e.touches) / two.d;
-      if (Math.abs(ratio - 1) > 0.08) { mode = 'pinch'; pinchBegin(two); pinchMove(e.touches); }
+      if (Math.abs(ratio - 1) > 0.05) { mode = 'pinch'; pinchBegin(two, e.touches); }
       else if (Math.hypot(m.x - two.m.x, m.y - two.m.y) > 16) {
         if (!sel.on) setSelecting(true);
         mode = 'range';
@@ -1072,7 +1132,7 @@ function setupSelection() {
   const end = (e) => {
     clearTimeout(pressTimer);
     if (gp && e.touches.length < 2) {   // a pinch is over as soon as it is not two fingers any more
-      pinchEnd(); localStorage.setItem('gridCols', String(gridCols())); sel.suppressClick = true;
+      pinchEnd();
       mode = e.touches.length ? 'done' : null;
       return;
     }
