@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Privacy policy · Swipe Clean</title>
+<meta name="description" content="How Swipe Clean handles your photos and data: nothing is collected, nothing leaves your devices.">
+<meta name="theme-color" content="#f4f3fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0e0e14" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="app/icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="app/icons/icon-180.png">
+<style>
+:root {
+  --paper: #f4f3fb; --card: #ffffff; --ink: #17151f; --ink-2: #5a5770; --line: #e2e0ee; --violet: #6a5af0;
+  --body: ui-sans-serif, system-ui, -apple-system, sans-serif;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --paper: #0e0e14; --card: #181822; --ink: #f3f3f7; --ink-2: #a5a4bb; --line: #2a2a3a; --violet: #9a8cff; color-scheme: dark; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 17px/1.6 var(--body); -webkit-font-smoothing: antialiased; }
+a { color: var(--violet); }
+main { width: min(680px, 100% - 40px); margin: 0 auto; padding: 48px 0 80px; }
+.brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; color: var(--ink); text-decoration: none; }
+.brand img { width: 32px; height: 32px; border-radius: 8px; }
+h1 { font-size: clamp(32px, 6vw, 44px); letter-spacing: -.025em; line-height: 1.05; margin: 40px 0 8px; }
+.date { color: var(--ink-2); margin: 0 0 32px; }
+h2 { font-size: 21px; letter-spacing: -.01em; margin: 36px 0 8px; }
+p, li { color: var(--ink); }
+ul { padding-left: 22px; }
+li { margin: 6px 0; }
+.summary { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px 22px; }
+.summary p { margin: 0; }
+footer { margin-top: 56px; padding-top: 20px; border-top: 1px solid var(--line); color: var(--ink-2); font-size: 15px; }
+</style>
+</head>
+<body>
+<main>
+  <a class="brand" href="./"><img src="app/icons/icon-192.png" alt="">Swipe Clean</a>
+
+  <h1>Privacy policy</h1>
+  <p class="date">Last updated 9 December 2026</p>
+
+  <div class="summary">
+    <p><b>In short:</b> Swipe Clean collects no data. Your photos, videos and settings stay on your own devices. There are no accounts, no ads, no analytics and no tracking.</p>
+  </div>
+
+  <h2>Photos and videos</h2>
+  <p>Swipe Clean asks for access to your photo library so it can show your photos and delete the ones you choose. Everything it works out about them happens on your phone:</p>
+  <ul>
+    <li>finding duplicates and similar shots, and measuring file sizes</li>
+    <li>grouping photos by person, using a face model that runs on the phone</li>
+    <li>remembering which photos you kept, deleted or put in the bin</li>
+  </ul>
+  <p>None of this is sent to us or to anyone else. Swipe Clean has no server.</p>
+
+  <h2>Deleting photos</h2>
+  <p>Photos you swipe away wait in the app's bin for 10 days before they are deleted. When they are deleted, your phone asks you to confirm, and they then go to the Recently Deleted album, where your phone keeps them for a while longer.</p>
+
+  <h2>Your computers</h2>
+  <p>If you install Swipe Clean Companion on a Mac or Windows PC, the phone connects to it directly over your own Wi-Fi network. The app asks for permission to use your local network for this. You pair the two with a code shown on the computer, and the connection is encrypted. Photos and fingerprints travel only between your phone and your computer, never over the internet.</p>
+
+  <h2>Notifications</h2>
+  <p>If you turn on reminders, the app schedules them on your phone. Deciding whether to send a reminder (for example, counting how many photos you took today) happens on the phone.</p>
+
+  <h2>Data we collect</h2>
+  <p>None. Swipe Clean has no analytics, crash reporting, advertising or third-party tracking, and doesn't ask you to sign in. Your settings are stored on your device and are removed when you delete the app.</p>
+
+  <h2>Children</h2>
+  <p>Swipe Clean doesn't collect information from anyone, including children.</p>
+
+  <h2>Changes</h2>
+  <p>If this policy changes, the new version will be posted on this page with a new date.</p>
+
+  <h2>Contact</h2>
+  <p>For questions about privacy or help with the app, <a href="https://github.com/AayushMK/swipe-clean/issues">open an issue on GitHub</a>.</p>
+
+  <footer><a href="./">Swipe Clean home</a></footer>
+</main>
+</body>
+</html>

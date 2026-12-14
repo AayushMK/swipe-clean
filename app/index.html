@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <title>Swipe Clean</title>
+  <meta name="description" content="Clear out your photos by swiping: right to keep, left to delete." />
+  <meta name="theme-color" content="#0e0e14" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Swipe Clean" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="icons/icon-180.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <div class="brand">
+        <img src="icons/icon.svg" alt="" width="28" height="28" />
+        <span>Swipe Clean</span>
+      </div>
+      <div class="topbar-actions">
+        <button class="icon-btn" id="shareBtn" aria-label="Share app">
+          <svg viewBox="0 0 24 24"><path d="M12 3v12M7 8l5-5 5 5M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/></svg>
+        </button>
+        <button class="icon-btn" id="settingsBtn" aria-label="Settings">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <section class="goal-card" id="goalCard">
+      <div class="ring" id="goalRing" style="--p:0">
+        <span id="goalPct">0%</span>
+      </div>
+      <div class="goal-text">
+        <div class="goal-title"><span id="todayCount">0</span> / <span id="goalCount">100</span> today</div>
+        <div class="goal-sub" id="goalSub">Swipe through your daily batch</div>
+      </div>
+      <button class="primary small" id="startBtn">Start</button>
+    </section>
+
+    <section class="storage-card" id="storageCard">
+      <div class="storage-top">
+        <div>
+          <div class="storage-label" id="storageLabel">Photos &amp; videos on this phone</div>
+          <div class="storage-value" id="storageValue">—</div>
+        </div>
+        <div class="cleaned">
+          <div class="storage-label">Cleaned today</div>
+          <div class="cleaned-value" id="cleanedToday">0 MB</div>
+        </div>
+      </div>
+      <div class="storage-bar hidden" id="storageBar"><i class="photos"></i><i class="videos"></i><i class="other"></i></div>
+      <div class="storage-legend" id="storageLegend"></div>
+      <div class="storage-sub"><span id="storageSub"></span><span>All time cleaned: <b id="cleanedAll">0 MB</b></span></div>
+    </section>
+
+    <section class="people hidden" id="people">
+      <div class="people-head">
+        <h2>People <span class="beta">beta</span></h2>
+        <div class="select-pill hidden" id="matchPill"><select id="matchSelect" aria-label="How close a match">
+          <option value="0.25">Loose match</option>
+          <option value="0.5" selected>Normal match</option>
+          <option value="0.75">Strict match</option>
+        </select></div>
+      </div>
+      <div class="people-body" id="peopleBody"></div>
+    </section>
+
+    <div class="tools-row native-only">
+      <button type="button" class="tool-btn" id="dupBtn">
+        <svg viewBox="0 0 24 24"><rect x="3" y="7" width="11" height="11" rx="2"/><path d="M8 4h11a2 2 0 0 1 2 2v11"/></svg>
+        <span><b>Find duplicates</b><small>On this phone: copies and near-identical shots</small></span>
+      </button>
+      <button type="button" class="tool-btn hidden" id="pcCopiesBtn">
+        <svg viewBox="0 0 24 24"><rect x="2" y="5" width="12" height="9" rx="1.5"/><rect x="16" y="8" width="6" height="11" rx="1.5"/><path d="M5 18h8"/></svg>
+        <span><b>Find identical copies</b><small id="pcCopiesSub">Photos that are on both this phone and your computer</small></span>
+      </button>
+      <button type="button" class="tool-btn" id="pcBtn">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/></svg>
+        <span><b id="pcTitle">Your computer</b><small id="pcSub">See photos on your Mac or PC and remove copies</small></span>
+      </button>
+    </div>
+
+    <div class="install-hint hidden" id="installHint">
+      <span id="installText"></span>
+      <button class="link" id="installBtn">Install</button>
+      <button class="link muted" id="installDismiss" aria-label="Dismiss">✕</button>
+    </div>
+
+    <div class="view-bar hidden" id="viewBar">
+      <button type="button" class="pv-close small" id="viewClose" aria-label="Back to all photos">
+        <svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>
+      </button>
+      <img class="view-face hidden" id="viewFace" alt="" />
+      <div class="view-text"><b id="viewTitle"></b><span id="viewSub"></span></div>
+    </div>
+    <div class="view-actions hidden" id="viewActions"></div>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="pending" role="tab">To review <b id="cPending">0</b></button>
+      <button class="tab" data-tab="kept" role="tab">Kept <b id="cKept">0</b></button>
+      <button class="tab" data-tab="trash" role="tab">Deleted <b id="cTrash">0</b></button>
+    </nav>
+
+    <div class="expired-bar hidden" id="fullBar">
+      <span id="fullText"></span>
+      <button class="primary small" id="fullBtn">Biggest first</button>
+    </div>
+
+    <div class="expired-bar hidden" id="expiredBar">
+      <span id="expiredText"></span>
+      <button class="primary small" id="expiredBtn">Delete from phone</button>
+    </div>
+
+    <div class="photos-trash-hint hidden" id="photosTrashHint">
+      <div>
+        <b>Free up the space now</b>
+        <span>iPhone keeps deleted items for 30 days. In Photos, go to Collections → Utilities → Recently Deleted, then Select → Delete All.</span>
+      </div>
+      <button class="secondary-pill" id="openPhotosBtn">Open Photos</button>
+    </div>
+
+    <div class="trash-bar hidden" id="trashBar">
+      <span id="trashInfo">Auto-deletes after 10 days</span>
+      <div>
+        <button class="link" id="restoreAllBtn">Restore all</button>
+        <button class="link danger" id="emptyTrashBtn">Delete all now</button>
+      </div>
+    </div>
+
+    <div class="kind-bar hidden" id="kindBar" role="group" aria-label="Show">
+      <button type="button" data-kind="all">All <b></b></button>
+      <button type="button" data-kind="photos">Photos <b></b></button>
+      <button type="button" data-kind="videos">Videos <b></b></button>
+    </div>
+
+    <div class="grid-tools hidden" id="gridTools">
+      <div class="sort-bar hidden" id="sortBar">
+        <label for="sortSelect">Order</label>
+        <div class="select-pill"><select id="sortSelect"></select></div>
+        <button class="link" id="shuffleBtn">🔀 Shuffle</button>
+      </div>
+      <span class="sel-count hidden" id="selCount"></span>
+      <button type="button" class="link hidden" id="selectAllBtn">Select all</button>
+      <button type="button" class="sel-btn" id="selectBtn">Select</button>
+    </div>
+
+    <div class="size-status hidden" id="sizeStatus" role="status">
+      <span class="spinner small" aria-hidden="true"></span><span class="txt"></span>
+      <div class="bar"><i></i></div>
+    </div>
+
+    <main id="gridWrap">
+      <div class="grid" id="grid"></div>
+      <div id="gridEnd"></div>
+      <div class="empty hidden" id="empty"></div>
+    </main>
+
+    <button class="fab" id="addBtn" aria-label="Add photos">
+      <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+      <span>Add photos &amp; videos</span>
+    </button>
+    <input type="file" id="fileInput" accept="image/*,video/*" multiple hidden />
+  </div>
+
+  <!-- Swipe view -->
+  <div class="swiper hidden" id="swiper" aria-modal="true" role="dialog">
+    <div class="swiper-top">
+      <button class="back-pill" id="swiperClose" aria-label="Back to all photos">
+        <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span>All photos</span>
+      </button>
+      <div class="swiper-progress">
+        <div class="bar"><i id="swiperBar"></i></div>
+        <span id="swiperCount">0 / 100 today</span>
+      </div>
+      <span class="swiper-left" id="swiperLeft"></span>
+      <button type="button" class="icon-btn" id="swiperShare" aria-label="Share this photo" title="Share">
+        <svg viewBox="0 0 24 24"><path d="M12 3.5v11M8 7.5l4-4 4 4"/><path d="M8.5 10.5H7a2 2 0 0 0-2 2V19a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6.5a2 2 0 0 0-2-2h-1.5"/></svg>
+      </button>
+    </div>
+    <div class="deck" id="deck"></div>
+    <div class="swiper-actions">
+      <button class="round trash" id="btnTrash" aria-label="Delete">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+      <button class="round undo" id="btnUndo" aria-label="Undo">
+        <svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>
+      </button>
+      <button class="round keep" id="btnKeep" aria-label="Keep">
+        <svg viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></svg>
+      </button>
+    </div>
+    <p class="swiper-hint">Tap to see full size · right to keep · left to delete</p>
+  </div>
+
+  <!-- Copies on the phone and a computer: decide one pair at a time -->
+  <div class="swiper pairs hidden" id="pairs" aria-modal="true" role="dialog" aria-labelledby="pairsTitle">
+    <div class="swiper-top">
+      <button class="back-pill" id="pairsClose" aria-label="Close">
+        <svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>
+        <span>Back</span>
+      </button>
+      <div class="pairs-head"><b id="pairsTitle">Copies</b><span id="pairsLeft"></span></div>
+      <button class="round undo" id="pairsUndo" aria-label="Undo">
+        <svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>
+      </button>
+    </div>
+    <div class="pair-stage" id="pairStage"></div>
+    <div class="pair-actions" id="pairActions"></div>
+  </div>
+
+  <!-- Photo viewer / actions for kept & deleted -->
+  <div class="sheet-backdrop hidden" id="shareSheet">
+    <div class="sheet share-sheet" role="dialog" aria-labelledby="shareTitle">
+      <div class="sheet-head">
+        <h2 id="shareTitle">Share</h2>
+        <button type="button" class="icon-btn" id="shareClose" aria-label="Close">
+          <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <button type="button" class="share-option" id="shareMedia">
+        <b>Share photos</b>
+        <span>For WhatsApp, Instagram, Messages and more. Sends the originals; the app you pick may shrink them. In WhatsApp, tap HD before sending.</span>
+      </button>
+      <button type="button" class="share-option" id="shareZip">
+        <b>Send as one .zip file</b>
+        <span>Original quality, nothing shrunk. WhatsApp and email send it as a document; your friend unzips it to get every photo.</span>
+      </button>
+      <label class="share-check" id="jpegRow"><input type="checkbox" id="shareJpeg" /> <span>Convert iPhone HEIC photos to JPEG (opens on any phone or computer)</span></label>
+    </div>
+  </div>
+
+  <div class="sheet-backdrop hidden" id="pcSheet">
+    <div class="sheet pc-sheet" role="dialog" aria-labelledby="pcSheetTitle">
+      <div class="sheet-head">
+        <h2 id="pcSheetTitle">Your computers</h2>
+        <button type="button" class="icon-btn" id="pcClose" aria-label="Close">
+          <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <div id="pcBody"></div>
+    </div>
+  </div>
+
+  <div class="sel-bar hidden" id="selBar" role="toolbar" aria-label="Selected photos">
+    <div class="sel-info"><span id="selBarCount"></span><button type="button" class="link" id="selBarAll">Select all</button></div>
+    <div class="sel-actions" id="selActions"></div>
+  </div>
+
+  <div class="photo-viewer hidden" id="viewer" role="dialog" aria-modal="true" aria-label="Photo">
+    <div class="pv-stage" id="pvStage">
+      <img id="viewerImg" alt="" draggable="false" />
+      <video id="viewerVideo" class="hidden" playsinline webkit-playsinline preload="auto"></video>
+      <button type="button" class="pv-bigplay hidden" id="pvBigPlay" aria-label="Play video">
+        <svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg>
+      </button>
+      <div class="pv-loading hidden" id="pvLoading"><span></span></div>
+    </div>
+    <div class="pv-top">
+      <button type="button" class="pv-glass round" id="viewerClose" aria-label="Back">
+        <svg viewBox="0 0 24 24"><path d="M14.5 5l-7 7 7 7"/></svg>
+      </button>
+      <div class="pv-title"><b id="pvDay"></b><span id="pvTime"></span></div>
+      <button type="button" class="pv-glass round" id="viewerSimilar" aria-label="Find similar photos" title="Find similar">
+        <svg viewBox="0 0 24 24"><rect x="3" y="7" width="11" height="11" rx="2"/><path d="M8 4h11a2 2 0 0 1 2 2v11"/></svg>
+      </button>
+    </div>
+    <div class="pv-bottom">
+      <div class="pv-player pv-glass hidden" id="pvPlayer">
+        <button type="button" class="pv-play" id="pvPlay" aria-label="Play">
+          <svg class="i-play" viewBox="0 0 24 24"><path d="M7 4.8v14.4L19 12z"/></svg>
+          <svg class="i-pause" viewBox="0 0 24 24"><rect x="6" y="4.5" width="4" height="15" rx="1.2"/><rect x="14" y="4.5" width="4" height="15" rx="1.2"/></svg>
+        </button>
+        <span class="pv-time" id="pvCur">0:00</span>
+        <div class="pv-track" id="pvTrack" role="slider" aria-label="Video position"><i id="pvFill"></i><b id="pvKnob"></b></div>
+        <span class="pv-time" id="pvRem">-0:00</span>
+        <button type="button" class="pv-mute" id="pvMute" aria-label="Turn sound off">
+          <svg class="i-on" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>
+          <svg class="i-off" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/><path d="M16 9.5l5 5M21 9.5l-5 5"/></svg>
+        </button>
+      </div>
+      <div class="pv-strip" id="pvStrip"></div>
+      <div class="pv-toolbar" id="viewerActions"></div>
+    </div>
+    <div class="pv-info" id="pvInfo"><div class="pv-grab"></div><div id="pvInfoBody"></div></div>
+  </div>
+
+  <!-- Settings -->
+  <div class="sheet-backdrop hidden" id="settings">
+    <form class="sheet" id="settingsForm">
+      <div class="sheet-head">
+        <h2>Settings</h2>
+        <button type="button" class="icon-btn" id="settingsClose" aria-label="Close">
+          <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+
+      <label class="field">
+        <span>Daily goal (photos per day)</span>
+        <input type="number" id="setGoal" min="1" max="5000" inputmode="numeric" required />
+      </label>
+
+      <label class="field">
+        <span>Keep deleted photos for (days)</span>
+        <input type="number" id="setDays" min="0" max="365" inputmode="numeric" required />
+        <small id="daysNote">After this, they're removed for good. 0 = remove immediately.</small>
+      </label>
+
+      <label class="field native-only">
+        <span>Remind me</span>
+        <div class="select-pill wide"><select id="setMode">
+          <option value="daily">Every day</option>
+          <option value="busy">Only on days I take lots of photos</option>
+        </select></div>
+      </label>
+
+      <label class="field native-only hidden" id="busyField">
+        <span>“Lots of photos” means at least</span>
+        <input type="number" id="setBusy" min="1" max="5000" inputmode="numeric" />
+        <small id="busyNote">new photos & videos in the last 24 hours.</small>
+      </label>
+
+      <label class="field">
+        <span id="timeLabel">Daily reminder time</span>
+        <input type="time" id="setTime" required />
+      </label>
+      <button type="button" class="secondary" id="reminderBtn">📅 Add daily reminder to my calendar</button>
+      <button type="button" class="secondary hidden" id="notifyBtn">🔔 Allow notifications</button>
+      <small class="note" id="reminderNote">Your calendar sends the reminder every day at this time, even when the app is closed.</small>
+
+      <div class="stats" id="statsBox"></div>
+
+      <button type="submit" class="primary">Save</button>
+      <button type="button" class="link danger" id="resetBtn">Remove everything from this app</button>
+    </form>
+  </div>
+
+  <div class="overlay hidden" id="importing">
+    <div class="importing-box">
+      <div class="spinner"></div>
+      <p id="importText">Adding photos…</p>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+
+  <script src="capacitor.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
